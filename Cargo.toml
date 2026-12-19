@@ -1,0 +1,6 @@
+[workspace]
+members = ["src-tauri", "crates/extract"]
+resolver = "3"
+
+[profile.release]
+strip = true

@@ -1,0 +1,489 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { linkInput, samples, scopes, visibleItems } from './model'
+import type { Added, Bookmark, Filter, Metadata, Preferences } from './model'
+import * as v from './view'
+import './style.css'
+import { AIConfig } from './ai'
+
+const app = document.querySelector<HTMLElement>('#app')!
+const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
+const target = (label: string) => ({ target: { kind: 'WebviewWindow' as const, label } })
+const clip = new URLSearchParams(location.search).has('clip')
+
+function displayURL(raw: string) {
+  const url = new URL(raw)
+  // Do not display query parameters, including access tokens, in the global popup.
+  return url.hostname + (url.pathname === '/' ? '' : url.pathname)
+}
+
+async function popup() {
+  document.body.className = 'popup'
+  let url = '',
+    revision = 0
+  async function render() {
+    const version = ++revision
+    const link = await invoke<Metadata | null>('candidate')
+    if (version !== revision) return
+    url = link?.url || ''
+    if (!link) {
+      app.replaceChildren()
+      return
+    }
+    app.innerHTML = `<section class="clip-card">
+      <img width="38" src="/mark.svg" alt="">
+      <div class="clip-content"><strong class="ellipsis">收藏来自「${v.esc(link.site)}」的链接？</strong>
+        <div class="ellipsis clip-url">${v.esc(link.video?.caption || displayURL(link.url))}</div></div>
+      <div class="clip-actions"><span class="ellipsis">${v.icon('Folder', 14)}${v.esc(link.category)}</span>
+        <button data-action="dismiss">忽略</button><button data-action="save_link" class="primary">${v.icon('Plus', 14)}收藏</button></div>
+    </section>`
+  }
+  app.addEventListener('click', async (e) => {
+    const btn = (e.target as Element).closest('button')
+    if (!btn || !url) return
+    btn.disabled = true
+    try {
+      await invoke(btn.dataset.action!, { url })
+    } catch (err) {
+      if (!btn.isConnected) return
+      $('.clip-url').textContent = String(err)
+      btn.disabled = false
+    }
+  })
+  await listen('clip-change', render, target('clip'))
+  await render()
+}
+
+const home: Filter = { type: 'scope', name: scopes[0] }
+let filter = home
+let items: Bookmark[] = [],
+  prefs: Preferences
+let mode = localStorage.getItem('mode') === 'list' ? 'list' : 'grid'
+let toastTimer = 0,
+  request = 0,
+  detailId: number | undefined
+let modal: HTMLDialogElement, search: HTMLInputElement, order: HTMLSelectElement
+let ai: AIConfig
+const covers = new Map<number, string>()
+const observer = new IntersectionObserver(
+  (entries) => {
+    for (const { target, isIntersecting } of entries)
+      if (isIntersecting) {
+        observer.unobserve(target)
+        const img = target as HTMLImageElement,
+          id = Number(img.dataset.cover)
+        const show = (uri: string | null) => {
+          if (!uri) return
+          if (covers.size > 80) covers.delete(covers.keys().next().value!)
+          covers.set(id, uri)
+          img.src = uri
+          const backdrop = img.parentElement?.querySelector<HTMLImageElement>('.poster-background')
+          if (backdrop) backdrop.src = uri
+        }
+        if (covers.has(id)) show(covers.get(id)!)
+        else
+          invoke<string | null>('cover', { id })
+            .then(show)
+            .catch(() => img.remove())
+      }
+  },
+  { rootMargin: '200px' },
+)
+function loadImages(node: Element) {
+  node.querySelectorAll('img[data-cover]').forEach((img) => observer.observe(img))
+}
+function toast(message: string, error = false) {
+  let box = $('#toast')
+  if (modal.open) {
+    if (!modal.querySelector('.warning'))
+      modal.insertAdjacentHTML('beforeend', '<p class="warning" role="status"></p>')
+    box = $('.warning')
+  }
+  box.innerHTML = `${v.icon(error ? 'CircleAlert' : 'Check', 16)}${v.esc(message)}`
+  box.classList.add('show')
+  clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => {
+    box.classList.remove('show')
+    box.replaceChildren()
+  }, 2800)
+}
+function fail(err: unknown) {
+  toast(String(err), true)
+}
+function render() {
+  if (filter.type === 'tag' && !items.some((i) => i.tags.includes(filter.name))) filter = home
+  const visible = visibleItems(items, filter, search.value, order.value)
+  $('#nav').innerHTML = v.navigation(items, filter)
+  $('#switch').innerHTML = v.switcher('monitor', prefs.monitor, '剪贴板提醒')
+  $('#title').textContent = (filter.type === 'tag' ? '# ' : '') + filter.name
+  $('#total').textContent = `${visible.length} 个链接`
+  $('#sort-label').textContent = order.selectedOptions[0].text
+  $('.tools').hidden = !items.length
+  $('.views')
+    .querySelectorAll('button')
+    .forEach((b) => b.setAttribute('aria-pressed', String(mode === b.dataset.action)))
+  const results = $('#results')
+  const welcome = !items.length && filter.type === 'scope' && filter.name === scopes[0] && !search.value
+  const oldInput = results.querySelector<HTMLInputElement>('#url')
+  observer.disconnect()
+  if (welcome) {
+    results.className = 'center'
+    if (!oldInput) results.innerHTML = v.addForm(true, prefs)
+    else
+      $('.welcome p').textContent = prefs.monitor
+        ? '在任意应用复制网址，仓鼠会提醒你收藏。'
+        : '粘贴一个网址，仓鼠会识别来源、分类和标签。'
+  } else {
+    results.className = visible.length ? mode : 'center'
+    results.innerHTML = visible.length ? visible.map(v.entry).join('') : v.empty(filter, search.value)
+    loadImages(results)
+    if (oldInput?.value && !modal.open && !oldInput.form?.querySelector('button:disabled'))
+      add(oldInput.value)
+  }
+  if (modal.open && detailId !== undefined) {
+    const item = items.find((b) => b.id === detailId)
+    if (item) openModal(v.detail(item, prefs, ai.current), item.id)
+    else modal.close()
+  }
+}
+async function reload() {
+  const sequence = ++request
+  const next = await invoke<Bookmark[]>('library')
+  if (sequence !== request) return
+  items = next
+  render()
+}
+function openModal(body: string, selected?: number) {
+  detailId = selected
+  const scroll = modal.open && selected !== undefined ? modal.scrollTop : 0
+  $('#toast').classList.remove('show')
+  modal.innerHTML = body
+  if (!modal.open) modal.showModal()
+  loadImages(modal)
+  modal.scrollTop = scroll
+}
+function navigate(next: Filter) {
+  modal.close()
+  filter = next
+  search.value = ''
+  render()
+  $('#results').scrollTop = 0
+}
+async function inspect(input: HTMLInputElement) {
+  const info = input.form!.querySelector<HTMLElement>('.under-input')!
+  const value = input.value
+  info.replaceChildren()
+  if (!value.trim()) return
+  try {
+    const item = await invoke<Metadata>('inspect_link', linkInput(value))
+    if (value === input.value)
+      info.innerHTML = v.identified(
+        item,
+        items.some((i) => i.url === item.url),
+      )
+  } catch {
+    /* Show validation errors on submission, not mid-keystroke. */
+  }
+}
+function add(initial = '') {
+  if (!$('.welcome')) openModal(v.addForm(false, prefs))
+  const input = $<HTMLInputElement>('#url')
+  if (initial) {
+    input.value = initial
+    void inspect(input)
+  }
+  input.focus()
+  input.select()
+}
+async function submit(form: HTMLFormElement) {
+  if (form.id === 'add-form') {
+    const input = form.querySelector<HTMLInputElement>('#url')!
+    const args = linkInput(input.value)
+    const submit = form.querySelector('button')!
+    if (submit.disabled) return
+    submit.disabled = true
+    try {
+      const result = await invoke<Added>('save_link', args)
+      input.value = ''
+      modal.close()
+      search.value = ''
+      filter = home
+      await reload()
+      $('#results').scrollTop = 0
+      if (result.created) toast(`已收藏 · ${result.item.site}`)
+      else {
+        const found = items.find((i) => i.id === result.item.id) || result.item
+        openModal(v.detail(found, prefs, ai.current), found.id)
+        toast(
+          args.share && found.video?.from_share
+            ? '已在收藏夹中，可查看分享文案'
+            : '已在收藏夹中，无需重复添加',
+        )
+      }
+    } catch (error) {
+      const info = form.querySelector<HTMLElement>('.under-input')!
+      info.innerHTML = `<span class="error">${v.esc(String(error))}</span>`
+      input.focus()
+    } finally {
+      submit.disabled = false
+    }
+  } else if (form.id === 'provider-form') {
+    await ai.act('ai-save')
+  } else if (form.id === 'edit-form') {
+    const data = new FormData(form),
+      id = Number(form.dataset.id)
+    const tags = String(data.get('tags'))
+      .split(/[,，、\n]/u)
+      .map((t) => t.trim())
+      .filter(Boolean)
+    await invoke('update', {
+      id,
+      value: {
+        title: data.get('title'),
+        category: data.get('category'),
+        tags,
+        note: data.get('note'),
+        caption: data.get('caption'),
+      },
+    })
+    detailId = id
+    await reload()
+  }
+}
+async function attachCover(file: File, id: number) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024)
+    throw '请选择不超过 8 MB 的 JPG、PNG 或 WebP 图片'
+  const image = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.onerror = () => reject('读取图片失败')
+    reader.readAsDataURL(file)
+  })
+  await invoke('attach_cover', { id, image })
+  covers.delete(id)
+  await reload()
+}
+async function act(button: HTMLButtonElement) {
+  const { action, name, type, key, index } = button.dataset
+  const id = Number(button.closest<HTMLElement>('[data-id]')?.dataset.id)
+  const item = items.find((i) => i.id === id)
+  if (action?.startsWith('ai-')) return ai.act(action, button)
+  switch (action) {
+    case 'configure-ai':
+      ai.open()
+      break
+    case 'summarize':
+      if (ai.current && item) {
+        button.disabled = true
+        try {
+          await invoke('summarize_link', { id, profileId: ai.current.id })
+          await reload()
+        } finally {
+          button.disabled = false
+        }
+      }
+      break
+    case 'summarize-local':
+      if (ai.current && item) {
+        button.disabled = true
+        try {
+          await invoke('summarize_link', { id, profileId: ai.current.id, textOnce: true })
+          await reload()
+        } finally {
+          button.disabled = false
+        }
+      }
+      break
+    case 'toggle': {
+      const setting = key as keyof Preferences
+      const next = { ...prefs, [setting]: !prefs[setting] }
+      await invoke('configure', { value: next })
+      prefs = next
+      render()
+      if (modal.open) openModal(v.settings(prefs, ai.current))
+      break
+    }
+    case 'settings':
+      openModal(v.settings(prefs, ai.current))
+      break
+    case 'sidebar':
+      app.classList.toggle('collapsed')
+      localStorage.setItem('collapsed', String(app.classList.contains('collapsed')))
+      break
+    case 'navigate':
+      navigate({ name: name!, type: type as Filter['type'] })
+      break
+    case 'all':
+      navigate(home)
+      break
+    case 'list':
+    case 'grid':
+      mode = action
+      localStorage.setItem('mode', mode)
+      render()
+      break
+    case 'sample':
+      add(samples[Number(index)][1])
+      break
+    case 'add':
+      add()
+      break
+    case 'close':
+      modal.close()
+      break
+    case 'detail':
+      if (item) openModal(v.detail(item, prefs, ai.current), id)
+      break
+    case 'edit':
+      if (item) openModal(v.edit(item, items))
+      break
+    case 'choose-cover': {
+      if (!item?.video) break
+      const picker = document.createElement('input')
+      picker.type = 'file'
+      picker.accept = 'image/jpeg,image/png,image/webp'
+      picker.onchange = () => {
+        const file = picker.files?.[0]
+        if (file) void attachCover(file, id).catch(fail)
+      }
+      picker.click()
+      break
+    }
+    case 'delete':
+      if (item) openModal(v.confirmRemove(item))
+      break
+    case 'remove':
+      await invoke('remove', { id })
+      modal.close()
+      covers.delete(id)
+      await reload()
+      toast('已删除收藏')
+      break
+    case 'star':
+      if (item) {
+        await invoke('star', { id, value: !item.starred })
+        await reload()
+      }
+      break
+    case 'copy':
+      await invoke('copy_link', { id })
+      toast('已复制链接')
+      break
+    case 'open':
+      await invoke('open_link', { id })
+      break
+    case 'retry':
+      await invoke('retry', { id })
+      covers.delete(id)
+      await reload()
+      break
+  }
+}
+async function start() {
+  app.innerHTML = v.shell()
+  app.classList.toggle('collapsed', localStorage.getItem('collapsed') === 'true')
+  search = $('#search')
+  order = $('#order')
+  modal = $('#modal')
+  order.value = localStorage.getItem('order') || 'new'
+  prefs = await invoke<Preferences>('preferences')
+  ai = new AIConfig(modal, openModal, () => prefs.online)
+  await ai.load()
+  modal.addEventListener('close', () => {
+    if (!modal.open) modal.replaceChildren()
+  })
+  await listen(
+    'library-changed',
+    () => {
+      void reload().catch(fail)
+    },
+    target('main'),
+  )
+  await reload()
+  order.onchange = () => {
+    localStorage.setItem('order', order.value)
+    render()
+  }
+  search.oninput = () => {
+    render()
+    $('#results').scrollTop = 0
+  }
+  modal.onclick = (e) => {
+    if (e.target !== modal) return
+    const rect = modal.getBoundingClientRect()
+    if (
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom
+    )
+      modal.close()
+  }
+  document.addEventListener('click', (e) => {
+    const button = (e.target as Element).closest<HTMLButtonElement>('button[data-action]')
+    if (button) void act(button).catch(fail)
+  })
+  document.addEventListener('submit', (e) => {
+    e.preventDefault()
+    void submit(e.target as HTMLFormElement).catch(fail)
+  })
+  document.addEventListener('input', (e) => {
+    const input = e.target as HTMLInputElement
+    if (input.id === 'url') void inspect(input)
+  })
+  document.addEventListener('paste', (e) => {
+    if (modal.open && detailId !== undefined && modal.querySelector('.video-info')) {
+      const file = e.clipboardData?.files[0]
+      if (file?.type.startsWith('image/') && !items.find((i) => i.id === detailId)?.has_cover) {
+        e.preventDefault()
+        void attachCover(file, detailId).catch(fail)
+        return
+      }
+    }
+    const target = e.target as Element
+    if (target.id !== 'url' && (modal.open || target.closest('textarea,input'))) return
+    const text = e.clipboardData?.getData('text/plain') || ''
+    const normalized = text.replace(/[\r\n]+/g, ' ')
+    if (target instanceof HTMLInputElement && target.id === 'url' && text !== normalized) {
+      e.preventDefault()
+      target.setRangeText(normalized, target.selectionStart ?? 0, target.selectionEnd ?? 0, 'end')
+      void inspect(target)
+      return
+    }
+    if (target.id === 'url') return
+    if (text) {
+      e.preventDefault()
+      const args = linkInput(normalized)
+      add(args.share ?? args.url)
+    }
+  })
+  document.addEventListener('keydown', (e) => {
+    if (modal.open) return
+    if (e.key === 'Escape' && search.value) {
+      search.value = ''
+      render()
+      search.blur()
+    }
+    if (!e.metaKey && !e.ctrlKey) return
+    switch (e.key.toLowerCase()) {
+      case 'k':
+      case 'f':
+        e.preventDefault()
+        search.focus()
+        search.select()
+        break
+      case 'n':
+        e.preventDefault()
+        add()
+        break
+      case ',':
+        e.preventDefault()
+        openModal(v.settings(prefs, ai.current))
+        break
+    }
+  })
+}
+void (clip ? popup() : start()).catch((err) => {
+  app.innerHTML = `<div class="empty"><h2>暂时无法打开收藏库</h2><p>${v.esc(String(err))}</p><button class="secondary">重新载入</button></div>`
+  $('button').onclick = () => location.reload()
+})

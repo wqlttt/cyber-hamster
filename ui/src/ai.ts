@@ -1,0 +1,287 @@
+import { invoke } from '@tauri-apps/api/core'
+import { defaultProvider, endpoint, splitEndpoint } from './model'
+import type { AISettings, Profile, Provider } from './model'
+import { esc, icon, iconButton } from './view'
+import './ai.css'
+
+const close = () => iconButton('close', 'X', '关闭')
+function header(title: string, back = false) {
+  return `<div class="dialog-title"><div class="ai-heading">${back ? iconButton('ai-list', 'ArrowLeft', '返回服务列表') : icon('Sparkles', 20)}<h2>${title}</h2></div>${close()}</div>`
+}
+
+function list(settings: AISettings, online: boolean) {
+  const active = settings.profiles.find((p) => p.id === settings.active)
+  const rows = settings.profiles
+    .map((p) => {
+      const current = p.id === settings.active
+      return `<div class="provider ${current ? 'current' : ''}" data-profile="${esc(p.id)}">
+      <span class="provider-icon">${icon('Server', 18)}</span>
+      <div class="provider-desc">
+        <div><strong class="ellipsis">${esc(p.name)}</strong>${current ? `<span class="current-chip">${icon('Check', 13)}使用中</span>` : ''}</div>
+        <div><span class="ellipsis" title="${esc(p.model)}">${esc(p.model)}</span><span>·</span>${p.mode === 'text' ? '本机提取' : '模型读链接'}</div>
+        <p class="ellipsis" title="${esc(endpoint(p))}">${esc(endpoint(p))}</p>
+        ${p.needs_key ? '<small class="key-needed">需要填写 API Key</small>' : ''}
+      </div>
+      <button class="${current ? 'stop-service' : 'secondary'}" data-action="ai-activate">${current ? '停用' : '启用'}</button>
+      ${iconButton('ai-probe', 'Activity', '测试连接')}${iconButton('ai-edit', 'Pencil', '编辑服务')}${iconButton('ai-delete', 'Trash2', '删除服务', 'danger')}
+    </div>`
+    })
+    .join('')
+  const autoText = !active
+    ? '启用一项服务后，即可在收藏详情中生成总结。'
+    : !online
+      ? '联网解析已关闭，暂停生成总结。'
+      : `确认新收藏后，将${active.mode === 'web_fetch' ? '网址（含查询参数）' : '提取的网页正文'}发给「${esc(active.name)}」。${settings.automatic && !settings.auto_video ? '视频暂不自动总结，重新开启可包含视频文案。' : '视频收藏只发送作品文案。'}调用可能产生费用。`
+  return `<section class="ai-pane">
+     ${header('AI 配置')}
+     <div class="ai-list-head"><strong>模型服务</strong>
+     <button class="primary" data-action="ai-new">${icon('Plus', 16)}添加服务</button></div>
+     <div class="provider-list">${rows}</div>
+     <div class="option auto-option"><div><strong>收藏后自动总结</strong><p>${autoText}</p></div>
+       <button class="switch" type="button" data-action="ai-auto" aria-label="收藏后自动总结" role="switch" aria-checked="${settings.automatic}" ${active && (online || settings.automatic) ? '' : 'disabled'}><span></span></button>
+     </div>
+     <div class="ai-feedback" role="status"></div>
+    <p class="privacy">${icon('LockKeyhole', 15)}Key 仅在当前运行期间保存在内存中，退出应用后需要重新填写。测试连接仅发送一条测试消息。</p>
+  </section>`
+}
+
+function editor(profile: Profile | undefined, hasProfiles: boolean) {
+  const p = profile ?? defaultProvider
+  return `<section class="ai-pane">
+    ${header(profile ? '编辑服务' : hasProfiles ? '添加服务' : 'AI 配置', hasProfiles)}
+    <form id="provider-form" autocomplete="off" data-profile="${profile ? esc(profile.id) : ''}">
+      <div class="ai-fields">
+        <label>服务名称<input name="name" maxlength="60" value="${esc(p.name)}" placeholder="留空使用域名"></label>
+        <label>模型 ID<input required name="model" maxlength="150" value="${esc(p.model)}" spellcheck="false" placeholder="输入完整模型名称"></label>
+      </div>
+      <div class="ai-fields asymmetric">
+        <label>Base URL<input type="url" name="base_url" autofocus value="${esc(p.base_url)}" required placeholder="https://api.example.com" autocomplete="off" maxlength="500" spellcheck="false"></label>
+        <label>请求路径<input required name="path" pattern="/.+" title="请填写以 / 开头的路径" value="${esc(p.path)}" maxlength="160" spellcheck="false" placeholder="/v1/messages"></label>
+      </div>
+      <p class="endpoint-line">${icon('Link2', 14)}<span id="endpoint"></span></p>
+      <div class="ai-fields asymmetric">
+        <label>API Key<div class="secret-box"><input type="password" name="key" maxlength="4096" autocomplete="off" spellcheck="false" ${profile && !profile.needs_key ? '' : 'required'} placeholder="${profile && !profile.needs_key ? '留空沿用本次运行中的 Key' : '填写 API Key'}">
+        ${iconButton('ai-reveal', 'Eye', '显示新输入的密钥')}</div></label>
+        <label>认证方式<select name="auth">
+          <option value="api_key" ${p.auth === 'api_key' ? 'selected' : ''}>x-api-key</option>
+          <option value="bearer" ${p.auth === 'bearer' ? 'selected' : ''}>Bearer Token</option>
+        </select></label>
+      </div>
+      <fieldset><legend>网页读取方式</legend>
+        <div class="ai-fields modes">
+        <label><input type="radio" name="mode" value="web_fetch" ${p.mode === 'web_fetch' ? 'checked' : ''}>
+          <span><strong>模型读链接</strong><small>优先发送网址，读取失败时自动改用本机正文</small></span></label>
+        <label><input type="radio" name="mode" value="text" ${p.mode === 'text' ? 'checked' : ''}>
+          <span><strong>本机提取正文</strong><small>仅发送正文，适合普通 Messages 接口</small></span></label>
+        </div>
+      </fieldset>
+      <p class="video-hint">视频收藏仅根据作品文案总结，不下载或发送视频文件。</p>
+      <details ${p.prompt ? 'open' : ''}><summary>${icon('ChevronRight', 14)}自定义总结偏好</summary>
+        <textarea aria-label="总结偏好" name="prompt" maxlength="1500" placeholder="例如，优先概括解决了什么问题，保留关键数据。">${esc(p.prompt)}</textarea>
+      </details>
+      <p class="privacy">${icon('LockKeyhole', 15)}Key 只保存在当前运行期间的内存中，退出应用后需要重新填写。不会访问钥匙串。</p>
+      <div class="ai-feedback" role="status"></div>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" data-action="ai-probe">${icon('Activity', 16)}测试连接</button>
+        <button type="button" class="secondary" data-action="${hasProfiles ? 'ai-list' : 'close'}">取消</button>
+        <button type="submit" class="primary">${hasProfiles ? '保存配置' : '保存并启用'}</button>
+      </div>
+    </form>
+  </section>`
+}
+
+function serviceName(base: string) {
+  try {
+    return new URL(base).hostname.slice(0, 60)
+  } catch {
+    return ''
+  }
+}
+
+function payload(form: HTMLFormElement) {
+  const data = new FormData(form)
+  const val = (name: string) => String(data.get(name) ?? '').trim()
+  const provider: Provider = {
+    name: val('name') || serviceName(val('base_url')),
+    model: val('model'),
+    ...splitEndpoint(val('base_url'), val('path')),
+    auth: val('auth') as Provider['auth'],
+    mode: val('mode') as Provider['mode'],
+    prompt: val('prompt'),
+  }
+  return { provider, id: form.dataset.profile || null, key: val('key') || null, use_keychain: false }
+}
+
+function preview(form: HTMLFormElement, existing?: Profile) {
+  const field = (name: string) => (form.elements.namedItem(name) as HTMLInputElement).value
+  const url = endpoint({ base_url: field('base_url'), path: field('path') })
+  const changed = !!existing && url !== endpoint(existing)
+  const hint = form.querySelector<HTMLElement>('#endpoint')!
+  hint.textContent = url ? `POST ${url}` : '支持粘贴完整的 Messages 地址，也可单独填写路径。'
+  hint.title = url
+  const key = form.elements.namedItem('key') as HTMLInputElement
+  key.required = !existing || changed
+  if (existing) key.placeholder = changed ? '请求地址已变更，请重新填写密钥' : '已保存，留空沿用原密钥'
+}
+
+export class AIConfig {
+  settings: AISettings = { active: null, automatic: false, profiles: [] }
+  private error = ''
+  constructor(
+    private dialog: HTMLDialogElement,
+    private show: (body: string) => void,
+    private online: () => boolean,
+  ) {}
+  get current() {
+    const current = this.settings.profiles.find((p) => p.id === this.settings.active)
+    return current && !current.needs_key ? current : undefined
+  }
+  async load() {
+    try {
+      this.settings = await invoke<AISettings>('ai_settings')
+      this.error = ''
+    } catch (err) {
+      this.error = String(err)
+    }
+    this.indicator()
+  }
+  private indicator() {
+    const label = document.querySelector<HTMLElement>('#ai-indicator')!
+    label.textContent = this.error
+      ? '不可用'
+      : (this.current?.name ?? (this.settings.profiles.length ? '已停用' : '未配置'))
+    label.title = label.textContent
+    label.classList.toggle('active-name', !!this.current)
+  }
+  private profile(id?: string) {
+    return this.settings.profiles.find((p) => p.id === id)
+  }
+  open() {
+    if (this.error) throw new Error(this.error)
+    if (!this.settings.profiles.length) {
+      this.edit()
+      return
+    }
+    this.show(list(this.settings, this.online()))
+  }
+  private edit(profile?: Profile) {
+    this.show(editor(profile, !!this.settings.profiles.length))
+    const form = this.dialog.querySelector<HTMLFormElement>('#provider-form')!
+    const base = form.elements.namedItem('base_url') as HTMLInputElement
+    const path = form.elements.namedItem('path') as HTMLInputElement
+    base.addEventListener('change', () => {
+      const split = splitEndpoint(base.value, path.value)
+      base.value = split.base_url
+      path.value = split.path
+      preview(form, profile)
+    })
+    form.addEventListener('input', () => {
+      preview(form, profile)
+      const feedback = form.querySelector<HTMLElement>('.ai-feedback')!
+      feedback.replaceChildren()
+    })
+    preview(form, profile)
+  }
+  private report(message: string, kind = 'ok') {
+    const feedback = this.dialog.querySelector<HTMLElement>('.ai-feedback')
+    if (feedback) {
+      feedback.className = 'ai-feedback ' + kind
+      feedback.textContent = message
+      feedback.scrollIntoView({ block: 'nearest' })
+    }
+  }
+  async act(action: string, button?: HTMLButtonElement) {
+    const panel = this.dialog.querySelector<HTMLElement>('.ai-pane')
+    const form = this.dialog.querySelector<HTMLFormElement>('#provider-form')
+    const id = button?.closest<HTMLElement>('[data-profile]')?.dataset.profile
+    const profile = this.profile(id)
+    if (!panel || panel.getAttribute('aria-busy') === 'true') return
+    switch (action) {
+      case 'ai-list':
+        this.open()
+        return
+      case 'ai-edit':
+        this.edit(profile)
+        return
+      case 'ai-new':
+        this.edit()
+        return
+      case 'ai-reveal': {
+        const input = form!.elements.namedItem('key') as HTMLInputElement
+        const reveal = input.type === 'password'
+        input.type = reveal ? 'text' : 'password'
+        button!.innerHTML = icon(reveal ? 'EyeOff' : 'Eye')
+        button!.title = reveal ? '隐藏密钥' : '显示新输入的密钥'
+        button!.setAttribute('aria-label', button!.title)
+        return
+      }
+      case 'ai-delete':
+        if (profile) {
+          this
+            .show(`<section class="ai-pane" data-profile="${esc(profile.id)}">${header('删除这项服务？')}
+          <p class="description">删除「${esc(profile.name)}」和当前运行中的 Key。已保存的总结会保留。</p>
+          <div class="ai-feedback" role="status"></div><div class="dialog-actions"><button class="secondary" data-action="ai-list" autofocus>取消</button><button class="primary destructive" data-action="ai-remove">删除服务</button></div></section>`)
+        }
+        return
+    }
+    if (form && !form.reportValidity()) return
+    const input = form ? payload(form) : null
+    const controls = panel.querySelectorAll<
+      HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement
+    >('input:enabled,select:enabled,textarea:enabled,button:enabled:not([data-action=close])')
+    const testing = action === 'ai-probe'
+    panel.setAttribute('aria-busy', 'true')
+    controls.forEach((c) => (c.disabled = true))
+    const previous = this.settings
+    try {
+      if (testing) {
+        const data = input ?? (profile ? { id, provider: profile, key: null, use_keychain: false } : null)
+        if (!data) return
+        this.report('正在测试 Messages 接口…', 'waiting')
+        const start = performance.now()
+        await invoke('ai_test', data)
+        if (panel.isConnected)
+          this.report(
+            `${data.provider.name} 连接成功 · ${Math.round(performance.now() - start)} ms。仅验证基础消息，未测试网页读取。`,
+          )
+        return
+      }
+      let call: string, args: Record<string, unknown>
+      switch (action) {
+        case 'ai-save':
+          if (!input) return
+          call = 'ai_save'
+          args = input
+          break
+        case 'ai-activate':
+          call = 'ai_activate'
+          args = { id: previous.active === id ? null : id }
+          break
+        case 'ai-remove':
+          call = 'ai_delete'
+          args = { id }
+          break
+        case 'ai-auto':
+          call = 'ai_automatic'
+          args = { value: !previous.automatic }
+          break
+        default:
+          return
+      }
+      this.settings = await invoke<AISettings>(call, args)
+      this.indicator()
+      if (!panel.isConnected || !this.dialog.open) return
+      this.open()
+      if (previous.automatic && !this.settings.automatic && action !== 'ai-auto') {
+        this.report('自动总结已关闭。如需自动发送新收藏，请重新开启。')
+      } else if (action === 'ai-save') {
+        this.report(previous.profiles.length ? '已保存配置。' : '已启用服务，可在收藏详情中生成总结。')
+      }
+    } catch (err) {
+      if (panel.isConnected) this.report(String(err), 'failed')
+    } finally {
+      controls.forEach((c) => (c.disabled = false))
+      panel.removeAttribute('aria-busy')
+    }
+  }
+}

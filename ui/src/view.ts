@@ -1,0 +1,435 @@
+import {
+  Clapperboard,
+  ImagePlus,
+  Play,
+  Sparkles,
+  Server,
+  Activity,
+  Eye,
+  EyeOff,
+  ArrowLeft,
+  PanelLeft,
+  Search,
+  Star,
+  Clock3,
+  Folder,
+  Settings,
+  Plus,
+  ClipboardCheck,
+  ArrowDownWideNarrow,
+  LayoutGrid,
+  List,
+  ChevronDown,
+  ChevronRight,
+  Link2,
+  Trash2,
+  Pencil,
+  Check,
+  LibraryBig,
+  ArrowUpRight,
+  X,
+  Copy,
+  RefreshCw,
+  Github,
+  Globe2,
+  Hash,
+  BookOpen,
+  Code2,
+  Palette,
+  Film,
+  NotebookPen,
+  Coffee,
+  Wrench,
+  FolderOpen,
+  SearchX,
+  CornerDownLeft,
+  ShieldCheck,
+  CircleAlert,
+  CheckCheck,
+  LockKeyhole,
+} from 'lucide'
+import { categories, dateLabel, matches, samples, scopes } from './model'
+import type { Bookmark as Entry, Filter, Metadata, Preferences, Profile } from './model'
+
+const glyphs = {
+  Clapperboard,
+  ImagePlus,
+  Play,
+  Sparkles,
+  Server,
+  Activity,
+  Eye,
+  EyeOff,
+  ArrowLeft,
+  PanelLeft,
+  Search,
+  Star,
+  Clock3,
+  Folder,
+  Settings,
+  Plus,
+  ClipboardCheck,
+  ArrowDownWideNarrow,
+  LayoutGrid,
+  List,
+  ChevronDown,
+  ChevronRight,
+  Link2,
+  Trash2,
+  Pencil,
+  Check,
+  LibraryBig,
+  ArrowUpRight,
+  X,
+  Copy,
+  RefreshCw,
+  Github,
+  Globe2,
+  Hash,
+  BookOpen,
+  Code2,
+  Palette,
+  Film,
+  NotebookPen,
+  Coffee,
+  Wrench,
+  FolderOpen,
+  SearchX,
+  CornerDownLeft,
+  ShieldCheck,
+  CircleAlert,
+  CheckCheck,
+  LockKeyhole,
+}
+type Icon = keyof typeof glyphs
+export function icon(name: Icon, size = 17) {
+  const children = glyphs[name]
+    .map(
+      ([tag, attrs]) =>
+        `<${tag} ${Object.entries(attrs)
+          .map(([key, value]) => `${key}="${value}"`)
+          .join(' ')} />`,
+    )
+    .join('')
+  return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${children}</svg>`
+}
+
+export function esc(text: string) {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+export function iconButton(action: string, glyph: Icon, label: string, extra = '') {
+  return `<button type="button" data-action="${action}" aria-label="${label}" title="${label}" class="icon-button ${extra}">${icon(glyph)}</button>`
+}
+export function switcher(key: keyof Preferences, value: boolean, label: string) {
+  return `<button type="button" role="switch" aria-checked="${value}" aria-label="${label}" class="switch" data-action="toggle" data-key="${key}"><span></span></button>`
+}
+export function shell() {
+  return `<aside id="sidebar">
+    <div class="titlebar" data-tauri-drag-region>${iconButton('sidebar', 'PanelLeft', '收起侧边栏')}</div>
+    <div class="brand" data-tauri-drag-region><img src="/mark.svg" width="40" height="40" alt=""><div>赛博仓鼠<small>CyberHamster</small></div></div>
+    <nav id="nav" aria-label="收藏导航"></nav>
+    <footer><div class="monitor">${icon('ClipboardCheck')}剪贴板提醒<span id="switch"></span></div>
+      <button class="nav-row" data-action="configure-ai">${icon('Sparkles')}AI 配置<small id="ai-indicator" class="ellipsis"></small></button>
+      <button class="nav-row" data-action="settings">${icon('Settings')}设置</button>
+    </footer>
+  </aside>
+  <main>
+    <div id="top" data-tauri-drag-region>
+      ${iconButton('sidebar', 'PanelLeft', '展开侧边栏', 'expand')}
+      <label class="search">${icon('Search', 16)}<input id="search" type="search" placeholder="搜索标题、标签或网址" autocomplete="off" aria-label="搜索收藏"><kbd>⌘ K</kbd></label>
+      <button class="primary new" data-action="add" title="添加链接  ⌘N">${icon('Plus', 18)}添加链接</button>
+    </div>
+    <div class="toolbar"><h1 id="title"></h1><span id="total"></span>
+      <div class="tools">
+        <label class="sort">${icon('ArrowDownWideNarrow', 16)}<span id="sort-label"></span>${icon('ChevronDown', 13)}
+        <select id="order" aria-label="排序方式"><option value="new">最新收藏</option><option value="old">最早收藏</option><option value="name">标题顺序</option></select></label>
+        <div class="views">${iconButton('grid', 'LayoutGrid', '卡片视图')}${iconButton('list', 'List', '列表视图')}</div>
+      </div>
+    </div>
+    <div id="results"></div>
+  </main>
+  <dialog id="modal"></dialog>
+  <div id="toast" role="status"></div>`
+}
+export function navigation(items: Entry[], filter: Filter) {
+  const nav = (f: Filter, glyph: Icon, color = '', count?: number) => {
+    const active = filter.type === f.type && filter.name === f.name
+    return `<button class="nav-row ${active ? 'active' : ''}" data-action="navigate" data-type="${f.type}" data-name="${esc(f.name)}" ${active ? 'aria-current="page"' : ''}>
+    <span class="nav-icon ${color}">${icon(glyph, 18)}</span><span class="ellipsis">${esc(f.name)}</span>
+    ${count ? `<small>${count}</small>` : ''}</button>`
+  }
+  const scopeIcons: Icon[] = ['LibraryBig', 'Star', 'Clock3']
+  const list = scopes
+    .map((name, index) => {
+      const f: Filter = { type: 'scope', name }
+      return nav(f, scopeIcons[index], '', items.filter((item) => matches(item, f)).length)
+    })
+    .join('')
+  const counts = new Map<string, number>(),
+    tags = new Map<string, number>()
+  items.forEach((item) => {
+    counts.set(item.category, (counts.get(item.category) || 0) + 1)
+    item.tags.forEach((t) => tags.set(t, (tags.get(t) || 0) + 1))
+  })
+  const folders = allCategories(items)
+    .map((name, i) => nav({ type: 'category', name }, 'Folder', `folder tone${i % 8}`, counts.get(name)))
+    .join('')
+  const words = Array.from(tags)
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => nav({ type: 'tag', name }, 'Hash', '', count))
+    .join('')
+  return `${list}<h3>分类</h3>${folders}${words ? `<h3>标签</h3>${words}` : ''}`
+}
+function allCategories(items: Entry[]) {
+  return Array.from(new Set([...categories, ...items.map((i) => i.category)]))
+}
+
+function logo(site: string, size = 18) {
+  if (site === '维基百科') return `<i class="wiki" style="font-size:${size}px">W</i>`
+  if (site === 'GitHub') return icon('Github', size)
+  if (site === 'Figma')
+    return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24"><path d="M12 0H8a4 4 0 0 0 0 8h4" fill="#f24e1e"/><path d="M12 0h4a4 4 0 1 1 0 8h-4" fill="#ff7262"/><path d="M12 8H8a4 4 0 0 0 0 8h4" fill="#a259ff"/><circle cx="16" cy="12" r="4" fill="#1abcfe"/><path d="M12 16H8a4 4 0 1 0 4 4" fill="#0acf83"/></svg>`
+  return icon('Globe2', size)
+}
+export function addForm(first: boolean, prefs: Preferences) {
+  const hint = prefs.monitor
+    ? '在任意应用复制网址，仓鼠会提醒你收藏。'
+    : '粘贴一个网址，仓鼠会识别来源、分类和标签。'
+  return `<section class="add ${first ? 'welcome' : 'manual'}">
+    ${
+      first
+        ? `<img alt="" src="/hamster.svg" class="hero-art">
+      <h2>收藏你的第一个链接</h2><p>${hint}</p>`
+        : `<div class="dialog-title"><h2>添加链接</h2>${close()}</div>`
+    }
+    <form id="add-form">
+      <div class="url-field">${icon('Link2', 20)}
+        <input aria-label="链接地址" placeholder="粘贴链接或分享文本" autocomplete="off" spellcheck="false" id="url" maxlength="16384">
+        <button class="primary" type="submit">收藏${icon('CornerDownLeft', 15)}</button>
+      </div>
+      <div class="under-input" aria-live="polite"></div>
+    </form>
+    ${
+      first
+        ? `<div class="examples"><span>试一试</span>${samples.map(([name], i) => `<button data-action="sample" data-index="${i}">${logo(name, 15)}${name}</button>`).join('')}</div>`
+        : `<p class="privacy">${icon('ShieldCheck', 15)}${prefs.online ? '确认收藏后才会访问网页，补全标题、标签和封面。' : '已关闭联网解析，仅根据网址识别来源和分类。'}</p>`
+    }
+    </section>`
+}
+export function identified(item: Metadata, exists: boolean) {
+  if (item.video?.from_share) {
+    return `<div class="identified shared-video">${icon('Clapperboard', 16)}<strong>抖音</strong>
+      <span class="ellipsis">${esc(item.video.caption || item.title)}</span>
+      ${item.video.author ? `<span class="small-tag ellipsis">@${esc(item.video.author)}</span>` : ''}
+      ${exists ? '<span class="duplicate">已收藏</span>' : ''}</div>`
+  }
+  return `<div class="identified">${logo(item.site, 16)}<strong class="ellipsis">${esc(item.site)}</strong>
+    ${icon('ChevronRight', 13)}<span class="ellipsis">${esc(item.category)}</span>
+    ${
+      exists
+        ? '<span class="duplicate">已收藏</span>'
+        : item.tags
+            .slice(0, 2)
+            .map((tag) => `<span class="small-tag ellipsis"># ${esc(tag)}</span>`)
+            .join('')
+    }</div>`
+}
+export function empty(filter: Filter, search: string) {
+  const star = filter.type === 'scope' && filter.name === scopes[1]
+  return `<div class="empty"><div>${icon(search ? 'SearchX' : star ? 'Star' : 'FolderOpen', 36)}</div>
+    <h2>${search ? '没有找到匹配的收藏' : star ? '还没有星标收藏' : '这里还没有收藏'}</h2>
+    <p>${search ? '换个关键词，或在全部收藏中查找。' : star ? '点击收藏上的星标，把常用链接放在这里。' : '收藏链接后，你可以在详情中调整分类。'}</p>
+    <button class="secondary" data-action="all">查看全部收藏</button></div>`
+}
+function tags(item: Entry) {
+  return `<div class="tags">${item.tags
+    .slice(0, 3)
+    .map(
+      (tag) =>
+        `<button data-action="navigate" data-type="tag" class="tag ellipsis" data-name="${esc(tag)}" title="${esc(tag)}">${esc(tag)}</button>`,
+    )
+    .join('')}</div>`
+}
+function artwork(item: Entry) {
+  if (item.video || item.site === '抖音') {
+    return `<div class="artwork video-art ${item.has_cover ? 'with-poster' : ''}">
+      ${
+        item.has_cover
+          ? `<img class="poster-background" alt=""><img alt="${esc(item.title)}的封面" class="poster" data-cover="${item.id}">
+        <span class="video-label">${icon('Play', 11)}视频</span>`
+          : `${icon('Clapperboard', 32)}<strong class="ellipsis">${esc(item.site)}</strong>`
+      }
+    </div>`
+  }
+  const i = categories.indexOf(item.category)
+  const names: Icon[] = [
+    'BookOpen',
+    'Code2',
+    'Palette',
+    'Film',
+    'NotebookPen',
+    'Coffee',
+    'Wrench',
+    'Globe2',
+  ]
+  const special = samples.some(([site]) => site === item.site)
+  return `<div class="artwork tone${i < 0 ? 7 : i} ${item.site === 'GitHub' ? 'dark-cover' : ''}">
+      ${special ? logo(item.site, 38) : icon(names[i] || 'Globe2', 33)}<strong class="ellipsis">${esc(item.site)}</strong>
+      ${item.has_cover ? `<img alt="" data-cover="${item.id}">` : ''}</div>`
+}
+export function entry(item: Entry) {
+  const site = esc(item.site)
+  const caption = item.video?.caption
+  const preview = item.summarizing ? '正在总结…' : item.summary
+  return `<article data-id="${item.id}">
+    <button class="hit" data-action="detail" title="查看详情" aria-label="查看 ${esc(item.title)}"></button>
+    ${artwork(item)}
+    <div class="info"><div class="source">${item.video || item.site === '抖音' ? icon('Clapperboard', 15) : logo(item.site, 15)}<span class="ellipsis">${site}${item.video?.author ? ' · @' + esc(item.video.author) : ''}</span><span class="dot">·</span>${dateLabel(item.saved)}
+      ${item.status === 'pending' ? `<span class="pending">解析中</span>` : ''}
+    </div>
+    <h2>${esc(item.title)}</h2>
+    ${
+      preview
+        ? `<p class="summary-preview">${icon('Sparkles', 14)}${esc(preview)}</p>`
+        : caption && !caption.startsWith(item.title)
+          ? `<p class="summary-preview">${esc(caption)}</p>`
+          : ''
+    }
+    <div class="tag-line">${tags(item)}<small class="ellipsis">${esc(item.category)}</small></div></div>
+    <div class="actions">${iconButton('star', 'Star', item.starred ? '取消星标' : '添加星标', item.starred ? 'starred' : '')}
+    ${iconButton('open', 'ArrowUpRight', '在浏览器中打开')}</div>
+  </article>`
+}
+const close = () => iconButton('close', 'X', '关闭')
+function summary(item: Entry, prefs: Preferences, profile?: Profile) {
+  const douyin = item.site === '抖音'
+  if (douyin) {
+    const ready = !!profile && prefs.online
+    const action = ready ? 'summarize' : profile ? 'settings' : 'configure-ai'
+    const label = !profile ? '配置 AI' : !prefs.online ? '联网设置' : item.summary ? '重新生成' : '解析视频'
+    const source = item.video?.caption ? '将根据作品文案生成一句话总结' : '将尝试读取作品信息，再生成一句话总结'
+    return `<div class="video-ai-entry ${item.summarizing ? 'is-working' : ''}
+      <div class="video-ai-mark">${icon('Sparkles', 17)}</div>
+      <div class="video-ai-copy"><strong>AI 视频解析</strong><span>${item.summarizing ? '正在处理作品信息…' : source}</span></div>
+      ${item.summarizing ? '<span class="working">处理中…</span>' : `<button class="primary video-ai-action" data-action="${action}">${icon('Sparkles', 14)}${label}</button>`}
+      ${item.summary ? `<p class="video-ai-result">${esc(item.summary)}</p>` : ''}
+      ${item.summary_error ? `<p class="summary-error video-ai-error">${esc(item.summary_error)}</p>${profile && /HTTP 422|网页读取工具|读取链接工具|本机提取正文/u.test(item.summary_error) ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>` : ''}` : ''}
+    </div>`
+  }
+  if (item.video && !item.video.caption && !item.summary) {
+    if (item.status === 'pending') return ''
+    return `<div class="summary-block">
+      <div class="summary-bar">${icon('Clapperboard', 16)}<strong>还没有视频文案</strong><button class="text" data-action="edit">补充文案</button></div>
+      <small>可以手动填写${item.site === '抖音' ? '，或重新粘贴带作品介绍的完整抖音分享文本' : ''}。</small></div>`
+  }
+  const message = item.video
+    ? '视频文案'
+    : profile?.mode === 'text'
+      ? '提取的正文'
+      : '网址（含查询参数）'
+  const ready = profile && prefs.online
+  const action = ready ? 'summarize' : profile ? 'settings' : 'configure-ai'
+  const label = !profile
+    ? '配置 AI'
+    : !prefs.online
+      ? '联网设置'
+      : item.summary
+        ? '重新生成'
+        : item.summary_error
+          ? '重试'
+          : '生成总结'
+  const hint = ready
+    ? `将${message}发给「${esc(profile.name)}」`
+    : profile
+      ? '联网解析已关闭'
+      : '配置模型服务后可生成一句话总结。'
+  return `<div class="summary-block">
+    <div class="summary-bar">${icon('Sparkles', 16)}<strong>${item.video ? '文案总结' : '一句话总结'}</strong>
+    ${item.summary_model ? `<small class="ellipsis">${esc(item.summary_model)}</small>` : ''}
+    ${item.summarizing ? '<span class="working">正在总结…</span>' : `<button class="text" data-action="${action}">${label}</button>`}</div>
+    ${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
+    ${item.summary_error ? `<p class="summary-error">${esc(item.summary_error)}</p>${profile && /HTTP 422|网页读取工具|读取链接工具|本机提取正文/u.test(item.summary_error) ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>` : ''}` : ''}
+    ${!item.summarizing ? `<small>${hint}</small>` : ''}
+  </div>`
+}
+export function detail(item: Entry, prefs: Preferences, profile?: Profile) {
+  const video = item.video
+  const douyin = item.site === '抖音'
+  const videoLike = !!video || douyin
+  const captionSource = item.custom_caption ? '手动填写' : video?.from_share ? '分享文案' : '网页文案'
+  const description = video ? (video.caption === item.title ? null : video.caption) : item.description
+  const status = {
+    pending: videoLike ? '正在查找视频简介和封面…' : '正在读取网页信息…',
+    ready: videoLike ? '已读取视频页面' : '已解析网页',
+    local: videoLike ? '已在本机保存' : '仅识别了网址',
+    unavailable: videoLike ? '未能读取视频页面，已保留本地信息' : '未能读取网页，已保留链接和本地识别结果',
+  }[item.status]
+  return `<section data-id="${item.id}">
+    <div class="dialog-title"><h2>${videoLike ? '视频收藏' : '收藏详情'}</h2>${close()}</div>
+    <div class="detail-art">${artwork(item)}</div>
+    ${
+      videoLike
+        ? `<div class="video-info"><span class="ellipsis">${esc(item.site)}${video?.author ? ' · @' + esc(video.author) : ''}${video?.caption ? ' · ' + captionSource : ''}</span>
+      <button class="text" data-action="choose-cover" title="${item.has_cover ? '选择一张图片' : '选择图片，或按 ⌘V 粘贴截图'}">${icon('ImagePlus', 14)}${item.has_cover ? '更换封面' : '添加封面'}</button></div>`
+        : ''
+    }
+    <h2 class="detail-name">${esc(item.title)}</h2>
+    <div class="address">${icon('Link2', 16)}<span class="ellipsis" title="${esc(item.url)}">${esc(item.url)}</span>${iconButton('copy', 'Copy', '复制链接')}</div>
+    ${summary(item, prefs, profile)}
+    ${description ? `<p class="description">${esc(description)}</p>` : ''}
+    <div class="properties">
+      <div><span>分类</span><button data-action="navigate" data-type="category" data-name="${esc(item.category)}">${icon('Folder', 16)}${esc(item.category)}</button></div>
+      <div><span>标签</span><div class="tags">${item.tags.map((tag) => `<button class="tag" data-action="navigate" data-type="tag" data-name="${esc(tag)}">${esc(tag)}</button>`).join('') || '暂无标签'}</div></div>
+      ${item.note ? `<div><span>笔记</span><p>${esc(item.note)}</p></div>` : ''}
+      <div><span>收藏时间</span>${new Date(item.saved * 1000).toLocaleString('zh-CN')}</div>
+    </div>
+    <div class="status">${icon(item.status === 'unavailable' ? 'CircleAlert' : item.status === 'ready' ? 'CheckCheck' : 'Globe2', 15)}
+       ${status}${item.status !== 'pending' && prefs.online ? `<button class="text" data-action="retry">${icon('RefreshCw', 13)}重新解析</button>` : ''}</div>
+    <div class="dialog-actions">${iconButton('delete', 'Trash2', '删除收藏', 'danger')}
+    ${iconButton('star', 'Star', item.starred ? '取消星标' : '添加星标', item.starred ? 'starred' : '')}
+    <button class="secondary" data-action="edit">${icon('Pencil', 15)}编辑</button>
+    <button class="primary" data-action="open">${videoLike ? '打开原视频' : '打开链接'}${icon('ArrowUpRight', 16)}</button></div>
+  </section>`
+}
+export function edit(item: Entry, items: Entry[]) {
+  return `<form id="edit-form" data-id="${item.id}">
+    <div class="dialog-title"><h2>编辑收藏</h2>${close()}</div>
+    <label>标题<input name="title" maxlength="500" required value="${esc(item.title)}"></label>
+    ${
+      item.video
+        ? `<label>视频文案<textarea name="caption" maxlength="2000" placeholder="粘贴作者的简介，或写下视频讲了什么">${esc(item.video.caption || '')}</textarea></label>
+      ${item.summary ? '<small class="caption-help">修改文案会清除旧总结，保存后可以重新生成。</small>' : ''}`
+        : ''
+    }
+    <label>分类<input name="category" list="categories" required maxlength="32" value="${esc(item.category)}" placeholder="选择或输入分类名称"></label>
+    <datalist id="categories">${allCategories(items)
+      .map((name) => `<option value="${esc(name)}"></option>`)
+      .join('')}</datalist>
+    <label>标签<input name="tags" value="${esc(item.tags.join('，'))}" placeholder="多个标签用逗号隔开"></label>
+    <label>笔记<textarea name="note" maxlength="5000" placeholder="为什么收藏这个链接？">${esc(item.note)}</textarea></label>
+    <div class="dialog-actions"><button class="secondary" type="button" data-action="detail">取消</button>
+    <button class="primary">保存修改</button></div></form>`
+}
+export function confirmRemove(item: Entry) {
+  return `<section data-id="${item.id}"><div class="dialog-title"><h2>删除这条收藏？</h2>${close()}</div>
+    <p class="description">「${esc(item.title)}」及其笔记将从本机永久删除。</p>
+    <div class="dialog-actions"><button class="secondary" data-action="detail" autofocus>取消</button>
+    <button class="primary destructive" data-action="remove">删除收藏</button></div></section>`
+}
+export function settings(prefs: Preferences, profile?: Profile) {
+  return `<section><div class="dialog-title"><h2>设置</h2>${close()}</div>
+   <div class="option"><div><strong>剪贴板提醒</strong><p>应用运行时检测新复制的网址。只有点击「收藏」才会保存，忽略后不会记录。</p></div>
+     ${switcher('monitor', prefs.monitor, '剪贴板提醒')}</div>
+   <div class="option"><div><strong>联网解析</strong><p>收藏后访问原网页和预览图，提取标题、描述与标签。关闭后只在本机按网址分类。</p></div>
+     ${switcher('online', prefs.online, '联网解析')}</div>
+   <div class="option"><div><strong>AI 配置</strong><p>${profile ? `当前服务为「${esc(profile.name)}」，使用 ${esc(profile.model)}。` : '添加 Messages 接口，为收藏生成一句话总结。'}</p></div>
+   <button class="secondary" data-action="configure-ai">管理服务${icon('ChevronRight', 14)}</button></div>
+   <p class="privacy">${icon('LockKeyhole', 16)}收藏保存在本机。使用 AI 总结时会向指定服务发送网址或正文。</p>
+   <p class="footnote">关闭窗口后仍在后台运行。按 ⌘ Q 完全退出。</p>
+   </section>`
+}

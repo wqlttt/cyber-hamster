@@ -1,0 +1,24 @@
+{
+  "name": "cyber-hamster",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build --bundles app",
+    "dev:ui": "vite ui --port 1420 --strictPort",
+    "build:ui": "tsc --noEmit && vite build ui",
+    "test": "cargo test --workspace --locked && node --experimental-strip-types --test tests/*.test.mjs",
+    "icons": "sh scripts/icons.sh",
+    "postbuild": "mkdir -p dist && ditto target/release/bundle/macos/CyberHamster.app dist/CyberHamster.app && codesign --verify --deep --strict dist/CyberHamster.app"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.11.0",
+    "lucide": "^0.525.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0"
+  }
+}

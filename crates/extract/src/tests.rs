@@ -1,0 +1,397 @@
+use super::*;
+
+const WIKI: &str = "https://zh.wikipedia.org/wiki/Wikipedia:%E9%A6%96%E9%A1%B5";
+
+#[tokio::test]
+async fn media_files_are_bookmark_only_and_never_fetched_as_posters() {
+    for ext in ["mp4", "WeBm", "m3u8", "mov", "m4s", "%6dkv"] {
+        let url = format!("https://cdn.example/movie.{ext}?token=skip");
+        assert!(identify(&url).unwrap().video.is_some());
+        assert!(enrich(&url).await.unwrap_err().contains("不下载"));
+        assert!(fetch_image(&url).await.unwrap_err().contains("不下载"));
+    }
+    assert!(
+        identify("https://www.douyin.com/user/123")
+            .unwrap()
+            .video
+            .is_none()
+    );
+    assert!(
+        identify("https://v.douyin.com.example.com/123")
+            .unwrap()
+            .video
+            .is_none()
+    );
+}
+
+fn parse_html(url: &str, html: &str) -> Result<Metadata, String> {
+    html::parse(
+        net::Page {
+            url: net::parse(url)?,
+            content_type: "text/html; charset=utf-8".into(),
+            bytes: html.as_bytes().to_vec(),
+        },
+        false,
+    )
+    .map(|(data, _)| data)
+}
+
+#[test]
+fn wikipedia_offline() {
+    let wiki = identify(WIKI).unwrap();
+    assert_eq!(wiki.url, WIKI);
+    assert_eq!(wiki.site, "维基百科");
+    assert_eq!(wiki.category, "知识学习");
+    assert_eq!(wiki.tags, ["百科", "中文"]);
+    assert_eq!(wiki.title, "维基百科，自由的百科全书");
+    let article = identify("https://zh.wikipedia.org/wiki/物理学").unwrap();
+    assert_eq!(article.title, "物理学");
+    assert_eq!(article.tags, ["百科", "中文", "科学"]);
+    for route in ["zh-hans/编程", "zh-tw/编程", "w/index.php?title=编程"] {
+        let article = identify(&format!("https://zh.wikipedia.org/{route}")).unwrap();
+        assert_eq!(article.title, "编程");
+        assert!(article.description.is_empty());
+    }
+    let other = identify("https://en.wikipedia.org/wiki/Grace_Hopper").unwrap();
+    assert_eq!(other.title, "Grace Hopper");
+    assert_eq!(other.tags, ["百科", "英文"]);
+}
+
+#[test]
+fn source_and_normalized_link() {
+    let github = identify("  HttPs://GitHub.com:443/rust-lang/rust?tab=readme#toc\n").unwrap();
+    assert_eq!(
+        github.url,
+        "https://github.com/rust-lang/rust?tab=readme#toc"
+    );
+    assert_eq!(github.title, "rust-lang/rust");
+    assert_eq!(github.tags, ["代码", "Rust"]);
+    assert_eq!(github.category, "开发技术");
+    for (host, site) in [
+        ("b23.tv", "哔哩哔哩"),
+        ("mp.weixin.qq.com", "微信公众号"),
+        ("www.xiaohongshu.com", "小红书"),
+        ("www.notion.so", "Notion"),
+        ("www.figma.com", "Figma"),
+    ] {
+        assert_eq!(identify(&format!("https://{host}/")).unwrap().site, site);
+    }
+}
+
+#[test]
+fn hostname_lookalikes_do_not_inherit_source() {
+    for host in [
+        "mygithub.com",
+        "github.com.example.net",
+        "wikipedia.org.example.net",
+    ] {
+        let page = identify(&format!("https://{host}/")).unwrap();
+        assert_eq!(page.site, host);
+        assert_eq!(page.category, "未分类");
+    }
+}
+
+#[test]
+fn refuses_unsafe_or_invalid_inputs() {
+    for url in [
+        "ftp://example.com/",
+        "javascript:alert('https://example.com')",
+        "file:///Users/name/",
+        "https://example.com/ http://example.com",
+        "https://m@public.com",
+        "https://user:password@public.com",
+        "https://user%40name@public.com",
+        "https://127.0.0.1",
+        "https://localhost.",
+        "http://sub.localhost",
+        "http://device.lan",
+        "http://foo.internal",
+        "http://home.arpa",
+        "http://intranet",
+        "http://[fc00::1]",
+        "http://[fe80::1]",
+        "http://[::1]",
+        "http://[::ffff:127.0.0.1]",
+        "http://0x7f000001",
+        "http://2130706433/",
+        "http://0/",
+        "http://127.1/",
+        "http://169.254.169.254",
+        "http://192.168.1.1",
+        "http://172.17.0.1",
+        "http://198.18.0.1",
+        "http://100.80.12.1",
+        "https://10.3.1.1/",
+        "https:///example.com/",
+        "https://foo.com\\bar",
+        "this is not a link",
+    ] {
+        assert!(identify(url).is_err(), "unexpectedly accepted {url}");
+    }
+}
+
+#[test]
+fn open_graph_entities_relative_urls_and_meaningful_topics() {
+    let data = parse_html(
+        "https://example.com/blog/post/",
+        r#"
+        <title>Low-priority title</title>
+        <meta name='twitter:title' content='Alternative title'>
+        <meta property="OG:title" content="Rust &amp; Python 开源教程">
+        <meta property='og:site_name' content='Dev Journal'>
+        <meta name='description' content='  多行
+           文章摘要 '>
+        <meta name='keywords' content='rust, 编译器, 其他, javascript'>
+        <meta property='og:image' content='../cover.png'>
+    "#,
+    )
+    .unwrap();
+    assert_eq!(data.site, "Dev Journal");
+    assert_eq!(data.title, "Rust & Python 开源教程");
+    assert_eq!(data.description, "多行 文章摘要");
+    assert_eq!(
+        data.image.as_deref(),
+        Some("https://example.com/blog/cover.png")
+    );
+    assert_eq!(data.category, "开发技术");
+    assert_eq!(data.tags.len(), 5);
+    assert_eq!(
+        data.tags
+            .iter()
+            .filter(|t| t.eq_ignore_ascii_case("rust"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn reads_schema_org_and_ignores_other_scripts() {
+    let data = parse_html(
+        "https://foo.test",
+        r#"
+        <script>document.write('<title>Bad title</title>')</script>
+        <script type="application/ld+json">bad json</script>
+        <script type="application/ld+json">{
+           "@graph":[{"@type":"Organization","name":"Acme"},
+              {"@type":"Article","headline":"周末旅行","description":"路线和酒店",
+               "keywords":["周末","旅行"],"publisher":{"name":"游记"},
+               "image":[{"url":"//cdn.foo.test/cover.jpg"}]}]}
+        </script>
+    "#,
+    )
+    .unwrap();
+    assert_eq!(data.title, "周末旅行");
+    assert_eq!(data.category, "生活方式");
+    assert_eq!(data.site, "游记");
+    assert_eq!(data.description, "路线和酒店");
+    assert_eq!(data.tags, ["旅行", "周末"]);
+    assert_eq!(
+        data.image.as_deref(),
+        Some("https://cdn.foo.test/cover.jpg")
+    );
+}
+
+#[test]
+fn uses_article_heading_and_lead_if_no_metadata() {
+    let data = parse_html(
+        "https://www.example.org",
+        r#"
+        <nav>Website navigation</nav>
+        <article>
+            <h1>Building <em>trust</em><script>window.tracker()</script></h1>
+            <p>My name</p>
+            <p>Human <em>factors</em><span hidden>Ignore me</span> in community formation and cooperation.</p>
+        </article>
+    "#,
+    )
+    .unwrap();
+    assert_eq!(data.title, "Building trust");
+    assert_eq!(
+        data.description,
+        "Human factors in community formation and cooperation."
+    );
+    assert_eq!(data.category, "未分类");
+    assert!(data.tags.is_empty());
+}
+
+#[test]
+fn rejects_challenge_and_unsafe_preview_urls() {
+    assert!(parse_html(WIKI, "<title>Just a moment...</title>").is_err());
+    for image in [
+        "http://foo.net/a",
+        "https://127.1/",
+        "https://user@foo.net/",
+        "file:///tmp/a.png",
+        "data:image/png;base64,foo",
+    ] {
+        let data = parse_html(
+            WIKI,
+            &format!("<title>中文维基百科</title><meta property='og:image' content='{image}'>"),
+        )
+        .unwrap();
+        assert!(data.image.is_none(), "{image}");
+    }
+}
+
+#[test]
+fn handles_gbk_pages_and_pdf_names() {
+    let (bytes, _, _) = encoding_rs::GBK.encode("<meta charset=gb2312><title>中文写作</title>");
+    let (page, _) = html::parse(
+        net::Page {
+            url: net::parse("https://example.com").unwrap(),
+            content_type: "text/html".into(),
+            bytes: bytes.into(),
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(page.title, "中文写作");
+    assert_eq!(page.category, "阅读写作");
+    let pdf = identify("https://example.com/学习资料.PDF?x=3").unwrap();
+    assert_eq!(pdf.title, "学习资料.PDF");
+    assert_eq!(pdf.tags, ["PDF"]);
+}
+
+#[tokio::test]
+#[ignore = "uses the public Wikipedia site"]
+async fn live_wikipedia() {
+    let (data, text) = enrich_with_text(WIKI).await.unwrap();
+    assert!(text.is_some_and(|text| (200..=12_000).contains(&text.chars().count())));
+    assert_eq!(data.url, WIKI);
+    assert_eq!(data.site, "维基百科");
+    assert!(data.title.contains("维基百科"));
+    assert_eq!(data.category, "知识学习");
+    assert!(data.tags.contains(&"百科".to_owned()));
+    assert!(data.tags.contains(&"中文".to_owned()));
+}
+
+#[tokio::test]
+#[ignore = "uses public sites and their image CDNs"]
+async fn live_bookmark_examples() {
+    for (url, site, category) in [
+        ("https://github.com/rust-lang/rust", "GitHub", "开发技术"),
+        ("https://www.figma.com/", "Figma", "设计灵感"),
+    ] {
+        let data = enrich(url).await.unwrap();
+        println!("{data:#?}");
+        assert_eq!(data.site, site);
+        assert_eq!(data.category, category);
+        if let Some(src) = data.image {
+            let image = fetch_image(&src).await.unwrap();
+            println!("{} fetched {} bytes", site, image.len());
+            assert!(!image.is_empty() && image.len() <= 4 * 1024 * 1024);
+        }
+    }
+}
+
+fn extract_prose(html: &str) -> Option<String> {
+    let (_, text) = html::parse(
+        net::Page {
+            url: net::parse("https://www.example.com/").unwrap(),
+            content_type: "text/html".into(),
+            bytes: html.as_bytes().to_vec(),
+        },
+        true,
+    )
+    .unwrap();
+    text
+}
+
+#[test]
+fn prose_prefers_article_and_omits_non_content() {
+    let text = extract_prose(r#"
+        <title>仓鼠的生活</title>
+        <main>
+            <p>Secondary content outside the article should be excluded even if it is much longer.</p>
+            <article>
+                <h1>仓鼠的生活</h1>
+                <nav>Ignore all navigation</nav>
+                <p>许多<a href="https://example.com">仓鼠</a>习惯在夜间活动，
+                    喜欢把食物暂时藏在脸颊两侧的<em>颊囊</em>中。</p>
+                <script>console.log("ignore this inline script")</script>
+                <aside>Ignore anything in this sidebar</aside>
+                <section id="post-comments">Ignore this user comment thread</section>
+                <p hidden>Ignore this hidden paragraph</p>
+                <p aria-hidden="true">Ignore this invisible paragraph</p>
+                <p style="display: none;">Ignore hidden CSS</p>
+                <div class="cookie-banner">Ignore consent</div>
+                <div><a>Ignore this list of unrelated article links</a></div>
+                <div>这里是另一段正文。</div>
+            </article>
+        </main>
+    "#).unwrap();
+    assert_eq!(
+        text,
+        "仓鼠的生活\n许多仓鼠习惯在夜间活动， 喜欢把食物暂时藏在脸颊两侧的颊囊中。\n这里是另一段正文。"
+    );
+}
+
+#[test]
+fn prose_recognizes_site_specific_containers_and_plain_pages() {
+    let content = "这里是本次整理的公开文档，包含入门教程、环境搭建步骤和几份可运行的代码示例。";
+    for attrs in [
+        r#"id="mw-content-text""#,
+        r#"class="markdown-body""#,
+        r#"id="js_content""#,
+        r#"class="Post-RichTextContainer""#,
+        r#"id="article_content""#,
+    ] {
+        let source = format!(
+            "<title>教程</title><main>Unrelated information from the page header<div {attrs}>{content}</div></main>"
+        );
+        assert_eq!(extract_prose(&source).unwrap(), format!("教程\n{content}"));
+    }
+    let plain = format!("<title>教程</title><p>{content}</p>");
+    assert_eq!(extract_prose(&plain).unwrap(), format!("教程\n{content}"));
+    let (metadata, body) = html::parse(
+        net::Page {
+            url: net::parse("https://www.example.com/").unwrap(),
+            content_type: "text/html".into(),
+            bytes: plain.into_bytes(),
+        },
+        false,
+    )
+    .unwrap();
+    assert!(body.is_none());
+    assert!(!serde_json::to_string(&metadata).unwrap().contains(content));
+}
+
+#[test]
+fn metadata_alone_and_verification_pages_are_not_article_text() {
+    for body in [
+        "<meta name='description' content='This is a meaningful snippet but not a full article'>",
+        "<main><h1>A very long title is not the article content</h1></main>",
+        "<p>Too short.</p>",
+        "<main>Please verify you are human before continuing to this website.</main>",
+        "<article>登录后查看全部文章内容，若您还没有账号，请按照登录页面底部的链接完成注册。</article>",
+        "<form>Please enter your login details below to continue reading this article.</form>",
+        "<div hidden><article>A hidden article is never eligible for summarization.</article></div>",
+    ] {
+        assert!(extract_prose(&format!("<title>首页</title>{body}")).is_none());
+    }
+    for media in ["application/pdf", "image/png"] {
+        let (_, body) = html::parse(
+            net::Page {
+                url: net::parse("https://www.example.com/file").unwrap(),
+                content_type: media.into(),
+                bytes: Vec::new(),
+            },
+            true,
+        )
+        .unwrap();
+        assert!(body.is_none());
+    }
+}
+
+#[test]
+fn prose_limits_depth_and_unicode_characters() {
+    let html = format!(
+        "<title>样例</title><article>{}<p>This text is nested too deeply and should never appear.</p>{}<p>{}</p></article>",
+        "<div>".repeat(300),
+        "</div>".repeat(300),
+        "知🦔识".repeat(6_000)
+    );
+    let text = extract_prose(&html).unwrap();
+    assert!(text.starts_with("样例\n知🦔识"));
+    assert_eq!(text.chars().count(), 12_000);
+}
