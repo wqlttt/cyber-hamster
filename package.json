@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "node scripts/build.mjs",
+    "dmg": "node scripts/dmg/build.mjs",
     "dev:ui": "vite ui --port 1420 --strictPort",
     "build:ui": "tsc --noEmit && vite build ui",
     "test": "cargo test --workspace --locked && node --experimental-strip-types --test tests/library.test.mjs",

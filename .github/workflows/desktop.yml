@@ -43,6 +43,17 @@ jobs:
           done
           mkdir -p release
           ditto -c -k --keepParent dist/CyberHamster.app release/CyberHamster-macOS-universal.zip
+      - uses: actions/setup-python@v6
+        if: runner.os == 'macOS'
+        with:
+          python-version: '3.13'
+      - name: Build and verify the macOS disk image
+        if: runner.os == 'macOS'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg-env"
+          "$RUNNER_TEMP/dmg-env/bin/python" -m pip install --require-hashes --only-binary=:all: -r scripts/dmg/requirements.txt
+          PATH="$RUNNER_TEMP/dmg-env/bin:$PATH" npm run dmg
+          cp dist/CyberHamster-macOS-universal.dmg release/
       - name: Build the Windows app
         if: runner.os == 'Windows'
         run: npm run build

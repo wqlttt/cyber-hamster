@@ -12,7 +12,8 @@
 | --- | --- | --- |
 | Windows 10 / 11 x64 | [安装包 · EXE](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/CyberHamster-Windows-x64-Setup.exe) | 按提示为当前用户安装，推荐使用 |
 | Windows 10 / 11 x64 | [免安装版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/CyberHamster-Windows-x64-Portable.zip) | 完整解压后运行 `CyberHamster.exe` |
-| macOS 12 或更高版本 | [通用版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/CyberHamster-macOS-universal.zip) | 解压后把 `CyberHamster.app` 拖入「应用程序」，支持 Apple 芯片和 Intel |
+| macOS 12 或更高版本 | [通用版 · DMG（推荐）](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/CyberHamster-macOS-universal.dmg) | 打开 DMG，把 `CyberHamster` 拖入「应用程序」，支持 Apple 芯片和 Intel |
+| macOS 12 或更高版本 | [通用版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/CyberHamster-macOS-universal.zip) | 解压后把 `CyberHamster.app` 拖入「应用程序」，与 DMG 内的 App 相同 |
 
 Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中文和英文，应用界面为简体中文。Windows 版未签名，macOS 版使用临时签名，未经 Apple 公证。系统可能提示未知发布者或阻止打开。[下载 SHA-256 校验文件](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/SHA256SUMS.txt)
 
@@ -122,7 +123,21 @@ npm run build
 - `npm test` 运行 Rust 和前端逻辑测试。模拟 AI 网关需要在本机回环地址监听，不使用真实服务或密钥。可选的 `cargo test --workspace --locked -- --ignored --test-threads=1` 会串行测试 macOS 临时剪贴板和维基百科、GitHub、Figma 的公开网页及预览图。外站响应速度和访问限制会影响结果。
 - `npm run test:ui` 使用 Playwright 在独立浏览器里测试打包后的界面。测试模拟 Tauri 通信，含 5,000 条收藏、启动期间更新、编辑冲突、封面刷新、密钥状态和剪贴板弹窗。设置 `UI_ENGINE=webkit` 可改用已安装的 WebKit。
 - `npm run build` 在 macOS 生成 `dist/CyberHamster.app` 并验证临时签名，未作 Apple 公证。Windows 生成当前用户安装包 `dist/CyberHamster_*_x64-setup.exe`（x64 构建）和免安装的 `dist/CyberHamster.exe`。如果还生成了 `WebView2Loader.dll`，直接运行时请把它与程序放在同一目录。Windows 默认不签名。参考 [Tauri Windows 安装程序](https://v2.tauri.app/distribute/windows-installer/)。
-- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 [Desktop checks](.github/workflows/desktop.yml) 在 macOS 和 Windows 上执行检查。Windows 会分别验证安装版与免安装版的主窗口隐藏和再次启动恢复。`main` 的代码变更及手动触发的构建会保留 7 天下载包，macOS 为通用版，Windows 包括安装包和免安装版。
+- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 [Desktop checks](.github/workflows/desktop.yml) 在 macOS 和 Windows 上执行检查。Windows 会分别验证安装版与免安装版的主窗口隐藏和再次启动恢复。`main` 的代码变更及手动触发的构建会保留 7 天下载包，macOS 同时提供通用版 DMG 和 ZIP，Windows 包括安装包和免安装版。
+
+### 制作 macOS 安装盘
+
+在 macOS 14 或更高版本上使用 Python 3.11+。完成 `npm ci` 和 `npx playwright install chromium` 后，在项目根目录运行以下命令。若已有通用版 `dist/CyberHamster.app`，可以跳过前两行。
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run build -- --target universal-apple-darwin
+python3 -m venv dist/dmg-env
+dist/dmg-env/bin/python -m pip install --require-hashes --only-binary=:all: -r scripts/dmg/requirements.txt
+PATH="$PWD/dist/dmg-env/bin:$PATH" npm run dmg
+```
+
+生成的 `dist/CyberHamster-macOS-universal.dmg` 会自动以只读方式挂载，检查签名、App 文件和「应用程序」快捷方式后弹出。可用 `npm run dmg -- /路径/CyberHamster.app` 打包指定副本。若 App 只有一种架构，文件名会标明 `arm64` 或 `x86_64`。
 
 ### Windows 手动验收
 
