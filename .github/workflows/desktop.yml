@@ -1,0 +1,91 @@
+name: Desktop checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
+      - run: rustup default stable
+      - run: npm ci
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: npm test
+      - run: npx playwright install chromium
+      - run: npm run test:ui
+      - name: Build the macOS universal app
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          npm run build -- --target universal-apple-darwin
+          lipo -verify_arch arm64 x86_64 dist/CyberHamster.app/Contents/MacOS/cyber-hamster
+          mkdir -p release
+          ditto -c -k --keepParent dist/CyberHamster.app release/CyberHamster-macOS-universal.zip
+      - name: Build the Windows app
+        if: runner.os == 'Windows'
+        run: npm run build
+      - name: Install and reopen the Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem dist -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer missing' }
+          $setup = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installation failed ($($setup.ExitCode))" }
+          $exe = Join-Path $env:LOCALAPPDATA 'CyberHamster\cyber-hamster.exe'
+          $app = Start-Process -FilePath $exe -PassThru
+          $db = Join-Path $env:LOCALAPPDATA 'app.cyberhamster.desktop\library.sqlite3'
+          function Wait-HamsterWindow([bool]$Visible) {
+            for ($attempt = 0; $attempt -lt 100; $attempt++) {
+              Start-Sleep -Milliseconds 200
+              $app.Refresh()
+              if ($app.HasExited) { throw 'App exited unexpectedly' }
+              if ((Test-Path -LiteralPath $db) -and (($app.MainWindowHandle -ne [IntPtr]::Zero) -eq $Visible)) { return }
+            }
+            throw "Window did not reach expected visibility ($Visible)"
+          }
+          try {
+            Wait-HamsterWindow $true
+            if (-not $app.CloseMainWindow()) { throw 'Cannot request window close' }
+            Wait-HamsterWindow $false
+            $another = Start-Process -FilePath $exe -PassThru
+            if (-not $another.WaitForExit(20000) -or $another.ExitCode -ne 0) {
+              throw 'Second instance did not exit cleanly'
+            }
+            Wait-HamsterWindow $true
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -InputObject $app }
+          }
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          Copy-Item $installer.FullName 'release/CyberHamster-Windows-x64-Setup.exe'
+          $files = @('dist/CyberHamster.exe')
+          if (Test-Path 'dist/WebView2Loader.dll') { $files += 'dist/WebView2Loader.dll' }
+          Compress-Archive -Path $files -DestinationPath 'release/CyberHamster-Windows-x64-Portable.zip'
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: desktop-${{ runner.os }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
