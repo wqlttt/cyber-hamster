@@ -1,11 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { linkInput, samples, scopes, visibleItems } from './model'
+import { resultsView } from './results'
+import { changedEdits, linkInput, samples, scopes, visibleItems } from './model'
 import type { Added, Bookmark, Filter, Metadata, Preferences } from './model'
 import * as v from './view'
 import './style.css'
 import { AIConfig } from './ai'
 
+document.documentElement.classList.toggle('windows', navigator.platform.startsWith('Win'))
 const app = document.querySelector<HTMLElement>('#app')!
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
 const target = (label: string) => ({ target: { kind: 'WebviewWindow' as const, label } })
@@ -60,27 +62,30 @@ let items: Bookmark[] = [],
   prefs: Preferences
 let mode = localStorage.getItem('mode') === 'list' ? 'list' : 'grid'
 let toastTimer = 0,
-  request = 0,
   detailId: number | undefined
 let modal: HTMLDialogElement, search: HTMLInputElement, order: HTMLSelectElement
 let ai: AIConfig
-const covers = new Map<number, string>()
+let setRows: ReturnType<typeof resultsView>
+let navItems: Bookmark[] | undefined, navFilter: Filter | undefined
+const covers = new Map<string, string>()
 const observer = new IntersectionObserver(
   (entries) => {
     for (const { target, isIntersecting } of entries)
       if (isIntersecting) {
         observer.unobserve(target)
         const img = target as HTMLImageElement,
-          id = Number(img.dataset.cover)
+          id = Number(img.dataset.cover),
+          key = `${id}:${img.dataset.version}`
         const show = (uri: string | null) => {
-          if (!uri) return
-          if (covers.size > 80) covers.delete(covers.keys().next().value!)
-          covers.set(id, uri)
+          if (!uri || !img.isConnected) return
+          covers.delete(key)
+          if (covers.size >= 80) covers.delete(covers.keys().next().value!)
+          covers.set(key, uri)
           img.src = uri
           const backdrop = img.parentElement?.querySelector<HTMLImageElement>('.poster-background')
           if (backdrop) backdrop.src = uri
         }
-        if (covers.has(id)) show(covers.get(id)!)
+        if (covers.has(key)) show(covers.get(key)!)
         else
           invoke<string | null>('cover', { id })
             .then(show)
@@ -91,6 +96,9 @@ const observer = new IntersectionObserver(
 )
 function loadImages(node: Element) {
   node.querySelectorAll('img[data-cover]').forEach((img) => observer.observe(img))
+}
+function unloadImages(node: Element) {
+  node.querySelectorAll('img[data-cover]').forEach((img) => observer.unobserve(img))
 }
 function toast(message: string, error = false) {
   let box = $('#toast')
@@ -110,10 +118,14 @@ function toast(message: string, error = false) {
 function fail(err: unknown) {
   toast(String(err), true)
 }
-function render() {
+function render(changed?: Set<number>) {
   if (filter.type === 'tag' && !items.some((i) => i.tags.includes(filter.name))) filter = home
   const visible = visibleItems(items, filter, search.value, order.value)
-  $('#nav').innerHTML = v.navigation(items, filter)
+  if (navItems !== items || navFilter !== filter) {
+    $('#nav').innerHTML = v.navigation(items, filter)
+    navItems = items
+    navFilter = filter
+  }
   $('#switch').innerHTML = v.switcher('monitor', prefs.monitor, '剪贴板提醒')
   $('#title').textContent = (filter.type === 'tag' ? '# ' : '') + filter.name
   $('#total').textContent = `${visible.length} 个链接`
@@ -125,38 +137,72 @@ function render() {
   const results = $('#results')
   const welcome = !items.length && filter.type === 'scope' && filter.name === scopes[0] && !search.value
   const oldInput = results.querySelector<HTMLInputElement>('#url')
-  observer.disconnect()
+  setRows(visible, mode)
   if (welcome) {
-    results.className = 'center'
     if (!oldInput) results.innerHTML = v.addForm(true, prefs)
     else
       $('.welcome p').textContent = prefs.monitor
         ? '在任意应用复制网址，仓鼠会提醒你收藏。'
         : '粘贴一个网址，仓鼠会识别来源、分类和标签。'
   } else {
-    results.className = visible.length ? mode : 'center'
-    results.innerHTML = visible.length ? visible.map(v.entry).join('') : v.empty(filter, search.value)
-    loadImages(results)
+    if (!visible.length) results.innerHTML = v.empty(filter, search.value)
     if (oldInput?.value && !modal.open && !oldInput.form?.querySelector('button:disabled'))
       add(oldInput.value)
   }
-  if (modal.open && detailId !== undefined) {
+  if (modal.open && detailId !== undefined && (!changed || changed.has(detailId))) {
     const item = items.find((b) => b.id === detailId)
     if (item) openModal(v.detail(item, prefs, ai.current), item.id)
     else modal.close()
   }
 }
-async function reload() {
-  const sequence = ++request
-  const next = await invoke<Bookmark[]>('library')
-  if (sequence !== request) return
-  items = next
-  render()
+// Listen before taking the snapshot. Changes arriving during startup or an
+// in-flight query are drained in order so stale replies cannot win.
+const pending = new Set<number>()
+let initialized = false
+let refreshing: Promise<void> | undefined
+function refresh(id: number) {
+  pending.add(id)
+  return flushChanges()
+}
+function flushChanges() {
+  if (!initialized || !pending.size) return Promise.resolve()
+  return (refreshing ??= drainChanges())
+}
+async function drainChanges() {
+  let retried = false
+  try {
+    while (pending.size) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      const ids = Array.from(pending)
+      pending.clear()
+      let updates: Bookmark[]
+      try {
+        updates = await invoke<Bookmark[]>('changes', { ids })
+        retried = false
+      } catch (error) {
+        // Keep missed IDs for the next notification, even after one bounded retry.
+        for (const id of ids) pending.add(id)
+        if (retried) throw error
+        retried = true
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        continue
+      }
+      const affected = new Set(ids)
+      items = items
+        .filter((item) => !affected.has(item.id))
+        .concat(updates)
+        .sort((a, b) => b.id - a.id)
+      render(affected)
+    }
+  } finally {
+    refreshing = undefined
+  }
 }
 function openModal(body: string, selected?: number) {
   detailId = selected
   const scroll = modal.open && selected !== undefined ? modal.scrollTop : 0
   $('#toast').classList.remove('show')
+  unloadImages(modal)
   modal.innerHTML = body
   if (!modal.open) modal.showModal()
   loadImages(modal)
@@ -175,7 +221,12 @@ async function inspect(input: HTMLInputElement) {
   info.replaceChildren()
   if (!value.trim()) return
   try {
-    const item = await invoke<Metadata>('inspect_link', linkInput(value))
+    const inputLink = linkInput(value)
+    if (inputLink.error) {
+      info.textContent = inputLink.error
+      return
+    }
+    const item = await invoke<Metadata>('inspect_link', inputLink)
     if (value === input.value)
       info.innerHTML = v.identified(
         item,
@@ -203,12 +254,13 @@ async function submit(form: HTMLFormElement) {
     if (submit.disabled) return
     submit.disabled = true
     try {
+      if (args.error) throw args.error
       const result = await invoke<Added>('save_link', args)
       input.value = ''
       modal.close()
       search.value = ''
       filter = home
-      await reload()
+      await refresh(result.item.id)
       $('#results').scrollTop = 0
       if (result.created) toast(`已收藏 · ${result.item.site}`)
       else {
@@ -230,24 +282,20 @@ async function submit(form: HTMLFormElement) {
   } else if (form.id === 'provider-form') {
     await ai.act('ai-save')
   } else if (form.id === 'edit-form') {
-    const data = new FormData(form),
-      id = Number(form.dataset.id)
-    const tags = String(data.get('tags'))
-      .split(/[,，、\n]/u)
-      .map((t) => t.trim())
-      .filter(Boolean)
-    await invoke('update', {
-      id,
-      value: {
-        title: data.get('title'),
-        category: data.get('category'),
-        tags,
-        note: data.get('note'),
-        caption: data.get('caption'),
-      },
+    const id = Number(form.dataset.id)
+    const field = (name: string) =>
+      form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement | null
+    const values = (key: 'value' | 'defaultValue') => ({
+      title: field('title')![key],
+      category: field('category')![key],
+      note: field('note')![key],
+      tags: field('tags')![key],
+      caption: field('caption')?.[key],
     })
+    const value = changedEdits(values('defaultValue'), values('value'))
+    if (Object.keys(value).length) await invoke('update', { id, value })
     detailId = id
-    await reload()
+    await refresh(id)
   }
 }
 async function attachCover(file: File, id: number) {
@@ -260,8 +308,8 @@ async function attachCover(file: File, id: number) {
     reader.readAsDataURL(file)
   })
   await invoke('attach_cover', { id, image })
-  covers.delete(id)
-  await reload()
+
+  await refresh(id)
 }
 async function act(button: HTMLButtonElement) {
   const { action, name, type, key, index } = button.dataset
@@ -277,7 +325,7 @@ async function act(button: HTMLButtonElement) {
         button.disabled = true
         try {
           await invoke('summarize_link', { id, profileId: ai.current.id })
-          await reload()
+          await refresh(id)
         } finally {
           button.disabled = false
         }
@@ -288,7 +336,7 @@ async function act(button: HTMLButtonElement) {
         button.disabled = true
         try {
           await invoke('summarize_link', { id, profileId: ai.current.id, textOnce: true })
-          await reload()
+          await refresh(id)
         } finally {
           button.disabled = false
         }
@@ -354,15 +402,16 @@ async function act(button: HTMLButtonElement) {
       break
     case 'remove':
       await invoke('remove', { id })
+      for (const key of covers.keys()) if (key.startsWith(`${id}:`)) covers.delete(key)
       modal.close()
-      covers.delete(id)
-      await reload()
+
+      await refresh(id)
       toast('已删除收藏')
       break
     case 'star':
       if (item) {
         await invoke('star', { id, value: !item.starred })
-        await reload()
+        await refresh(id)
       }
       break
     case 'copy':
@@ -374,8 +423,8 @@ async function act(button: HTMLButtonElement) {
       break
     case 'retry':
       await invoke('retry', { id })
-      covers.delete(id)
-      await reload()
+
+      await refresh(id)
       break
   }
 }
@@ -385,21 +434,28 @@ async function start() {
   search = $('#search')
   order = $('#order')
   modal = $('#modal')
+  setRows = resultsView($('#results'), loadImages, unloadImages)
   order.value = localStorage.getItem('order') || 'new'
   prefs = await invoke<Preferences>('preferences')
   ai = new AIConfig(modal, openModal, () => prefs.online)
   await ai.load()
   modal.addEventListener('close', () => {
-    if (!modal.open) modal.replaceChildren()
+    if (!modal.open) {
+      unloadImages(modal)
+      modal.replaceChildren()
+    }
   })
-  await listen(
+  await listen<number>(
     'library-changed',
-    () => {
-      void reload().catch(fail)
+    ({ payload }) => {
+      void refresh(payload).catch(fail)
     },
     target('main'),
   )
-  await reload()
+  items = await invoke<Bookmark[]>('library')
+  initialized = true
+  render()
+  await flushChanges()
   order.onchange = () => {
     localStorage.setItem('order', order.value)
     render()
@@ -411,12 +467,7 @@ async function start() {
   modal.onclick = (e) => {
     if (e.target !== modal) return
     const rect = modal.getBoundingClientRect()
-    if (
-      e.clientX < rect.left ||
-      e.clientX > rect.right ||
-      e.clientY < rect.top ||
-      e.clientY > rect.bottom
-    )
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
       modal.close()
   }
   document.addEventListener('click', (e) => {
@@ -453,8 +504,7 @@ async function start() {
     if (target.id === 'url') return
     if (text) {
       e.preventDefault()
-      const args = linkInput(normalized)
-      add(args.share ?? args.url)
+      add(normalized)
     }
   })
   document.addEventListener('keydown', (e) => {

@@ -2,7 +2,7 @@
 //! A DNS preflight alone would leave a second lookup open to rebinding.
 use std::{
     net::{IpAddr, Ipv4Addr},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -33,6 +33,26 @@ pub fn parse(input: &str) -> Result<Url, String> {
         })
     {
         return Err(BAD_LINK.into());
+    }
+    // A second scheme pasted after prose or a Chinese separator is not part
+    // of the first URL. A nested parameter such as ?next=https://... is valid.
+    let lower = input.to_ascii_lowercase();
+    for (at, _) in lower
+        .match_indices("http://")
+        .chain(lower.match_indices("https://"))
+    {
+        if at != 0 {
+            let prefix = &input[..at];
+            if !prefix.ends_with('=')
+                || !prefix.contains(['?', '#'])
+                || prefix
+                    .rsplit(['?', '#'])
+                    .next()
+                    .is_some_and(|query| query.contains(['，', '。', '！', '？', '；', '、']))
+            {
+                return Err("检测到多个链接，请一次只粘贴一个网址。".into());
+            }
+        }
     }
     let url = Url::parse(input).map_err(|_| BAD_LINK)?;
     check(&url)?;
@@ -122,7 +142,16 @@ impl Resolve for PublicDns {
 }
 
 fn client(https: bool) -> Result<Client, String> {
-    Client::builder()
+    // Separate pools retain the transport-specific DNS rules across redirects.
+    static HTTPS: OnceLock<Client> = OnceLock::new();
+    static HTTP: OnceLock<Client> = OnceLock::new();
+    let pool = if https { &HTTPS } else { &HTTP };
+    if let Some(client) = pool.get() {
+        return Ok(client.clone());
+    }
+    let client = Client::builder()
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(30))
         .no_proxy()
         .dns_resolver(Arc::new(PublicDns { https }))
         .redirect(Policy::none())
@@ -133,7 +162,8 @@ fn client(https: bool) -> Result<Client, String> {
             " (personal bookmark preview)"
         ))
         .build()
-        .map_err(|_| "无法创建网络连接".into())
+        .map_err(|_| "无法创建网络连接")?;
+    Ok(pool.get_or_init(|| client).clone())
 }
 
 /// Also applied at each redirect and for untrusted poster URLs.
@@ -222,22 +252,72 @@ fn content_type(response: &Response) -> String {
         .to_ascii_lowercase()
 }
 
-async fn read(
-    mut response: Response,
-    limit: usize,
-    allow_truncation: bool,
-) -> Result<Vec<u8>, String> {
+/// A cover only uses the first frame. Keep the complete canvas, animation
+/// header and first padded frame. Unknown layouts and files requiring trailing
+/// metadata fall back to the normal bounded download.
+/// [WebP container format](https://developers.google.com/speed/webp/docs/riff_container)
+fn webp_cover_len(bytes: &[u8]) -> Option<usize> {
+    let size = |at: usize| -> Option<usize> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize)
+    };
+    const ANIMATION: u8 = 0x02;
+    const METADATA: u8 = 0x0c; // EXIF and XMP may follow the last frame.
+    if !bytes.starts_with(b"RIFF")
+        || bytes.get(8..16)? != b"WEBPVP8X"
+        || size(16)? != 10
+        || bytes.get(20)? & (ANIMATION | METADATA) != ANIMATION
+    {
+        return None;
+    }
+    let file_len = size(4)?.checked_add(8)?;
+    let mut offset = 30; // RIFF header + VP8X chunk
+    if bytes.get(offset..offset + 4)? == b"ICCP" {
+        let len = size(offset + 4)?;
+        if len > MAX_IMAGE {
+            return None;
+        }
+        offset += 8 + len + (len & 1);
+    }
+    if bytes.get(offset..offset + 4)? != b"ANIM" || size(offset + 4)? != 6 {
+        return None;
+    }
+    offset += 14;
+    if bytes.get(offset..offset + 4)? != b"ANMF" {
+        return None;
+    }
+    let frame = size(offset + 4)?;
+    if !(32..=MAX_IMAGE).contains(&frame) {
+        return None;
+    }
+    let end = offset + 8 + frame + (frame & 1);
+    (end <= bytes.len() && end < file_len).then_some(end)
+}
+
+fn finish_webp_cover(bytes: &mut Vec<u8>) -> bool {
+    let Some(len) = webp_cover_len(bytes) else {
+        return false;
+    };
+    bytes.truncate(len);
+    bytes[4..8].copy_from_slice(&((len - 8) as u32).to_le_bytes());
+    true
+}
+
+async fn read(mut response: Response, image: bool) -> Result<Vec<u8>, String> {
+    let limit = if image { MAX_IMAGE } else { MAX_HTML };
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "读取内容失败")? {
         let left = limit - bytes.len();
         if chunk.len() > left {
-            if !allow_truncation {
+            if image {
                 return Err("图片超过 4 MB".into());
             }
             bytes.extend_from_slice(&chunk[..left]);
             break;
         }
         bytes.extend_from_slice(&chunk);
+        if image && finish_webp_cover(&mut bytes) {
+            break;
+        }
     }
     Ok(bytes)
 }
@@ -249,7 +329,7 @@ pub async fn page(url: Url) -> Result<Page, String> {
         let content_type = content_type(&response);
         let mime = content_type.split(';').next().unwrap_or_default().trim();
         let bytes = match mime {
-            "text/html" | "application/xhtml+xml" => read(response, MAX_HTML, true).await?,
+            "text/html" | "application/xhtml+xml" => read(response, false).await?,
             "application/pdf" | "image/png" | "image/jpeg" | "image/webp" | "image/gif" => {
                 Vec::new()
             }
@@ -282,7 +362,7 @@ pub async fn fetch_image(input: &str) -> Result<Vec<u8>, String> {
         {
             return Err("图片超过 4 MB".into());
         }
-        let bytes = read(response, MAX_IMAGE, false).await?;
+        let bytes = read(response, true).await?;
         if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
             || bytes.starts_with(&[0xff, 0xd8, 0xff])
             || bytes.starts_with(b"GIF87a")
@@ -296,4 +376,47 @@ pub async fn fetch_image(input: &str) -> Result<Vec<u8>, String> {
     })
     .await
     .map_err(|_| "读取图片超时")?
+}
+
+#[test]
+fn webp_cover_stops_at_a_complete_frame_and_remains_decodable() {
+    fn chunk(buf: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+        buf.extend_from_slice(tag);
+        buf.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        buf.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            buf.push(0);
+        }
+    }
+    // Encode a known still and put two copies into an animated WebP.
+    let pixels = image::RgbaImage::from_pixel(80, 40, image::Rgba([32, 64, 192, 255]));
+    let mut still = std::io::Cursor::new(Vec::new());
+    pixels
+        .write_to(&mut still, image::ImageFormat::WebP)
+        .unwrap();
+    let still = still.into_inner();
+    assert_eq!(webp_cover_len(&still), None);
+    let mut buf = b"RIFF\0\0\0\0WEBP".to_vec();
+    chunk(&mut buf, b"VP8X", &[2, 0, 0, 0, 79, 0, 0, 39, 0, 0]);
+    chunk(&mut buf, b"ANIM", &[0; 6]);
+    let mut frame = vec![0, 0, 0, 0, 0, 0, 79, 0, 0, 39, 0, 0, 50, 0, 0, 0];
+    frame.extend_from_slice(&still[12..]);
+    chunk(&mut buf, b"ANMF", &frame);
+    let end = buf.len();
+    chunk(&mut buf, b"ANMF", &frame);
+    let size = (buf.len() - 8) as u32;
+    buf[4..8].copy_from_slice(&size.to_le_bytes());
+    for n in 0..end {
+        assert_eq!(webp_cover_len(&buf[..n]), None);
+    }
+    assert_eq!(webp_cover_len(&buf[..end]), Some(end));
+    let mut metadata = buf.clone();
+    metadata[20] |= 0x08;
+    assert!(!finish_webp_cover(&mut metadata));
+    metadata[20] = 2;
+    metadata[48..52].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(!finish_webp_cover(&mut metadata));
+    assert!(finish_webp_cover(&mut buf));
+    assert_eq!(buf.len(), end);
+    assert_eq!(image::load_from_memory(&buf).unwrap().into_rgba8(), pixels);
 }

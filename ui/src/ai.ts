@@ -29,16 +29,18 @@ function list(settings: AISettings, online: boolean) {
     .join('')
   const autoText = !active
     ? '启用一项服务后，即可在收藏详情中生成总结。'
-    : !online
-      ? '联网解析已关闭，暂停生成总结。'
-      : `确认新收藏后，将${active.mode === 'web_fetch' ? '网址（含查询参数）' : '提取的网页正文'}发给「${esc(active.name)}」。${settings.automatic && !settings.auto_video ? '视频暂不自动总结，重新开启可包含视频文案。' : '视频收藏只发送作品文案。'}调用可能产生费用。`
+    : active.needs_key
+      ? '请先编辑当前服务，重新填写 API Key。'
+      : !online
+        ? '联网解析已关闭，暂停生成总结。'
+        : `确认新收藏后，将${active.mode === 'web_fetch' ? (active.fallback ? '网址（含查询参数），读取失败时也会发送正文' : '网址（含查询参数）') : '提取的网页正文'}发给「${esc(active.name)}」。${settings.automatic && !settings.auto_video ? '视频暂不自动总结，重新开启可包含视频文案。' : '视频收藏只发送作品文案。'}调用可能产生费用。`
   return `<section class="ai-pane">
      ${header('AI 配置')}
      <div class="ai-list-head"><strong>模型服务</strong>
      <button class="primary" data-action="ai-new">${icon('Plus', 16)}添加服务</button></div>
      <div class="provider-list">${rows}</div>
      <div class="option auto-option"><div><strong>收藏后自动总结</strong><p>${autoText}</p></div>
-       <button class="switch" type="button" data-action="ai-auto" aria-label="收藏后自动总结" role="switch" aria-checked="${settings.automatic}" ${active && (online || settings.automatic) ? '' : 'disabled'}><span></span></button>
+       <button class="switch" type="button" data-action="ai-auto" aria-label="收藏后自动总结" role="switch" aria-checked="${settings.automatic}" ${active && ((online && !active.needs_key) || settings.automatic) ? '' : 'disabled'}><span></span></button>
      </div>
      <div class="ai-feedback" role="status"></div>
     <p class="privacy">${icon('LockKeyhole', 15)}Key 仅在当前运行期间保存在内存中，退出应用后需要重新填写。测试连接仅发送一条测试消息。</p>
@@ -70,16 +72,20 @@ function editor(profile: Profile | undefined, hasProfiles: boolean) {
       <fieldset><legend>网页读取方式</legend>
         <div class="ai-fields modes">
         <label><input type="radio" name="mode" value="web_fetch" ${p.mode === 'web_fetch' ? 'checked' : ''}>
-          <span><strong>模型读链接</strong><small>优先发送网址，读取失败时自动改用本机正文</small></span></label>
+          <span><strong>模型读链接</strong><small>发送网址，包含查询参数</small></span></label>
         <label><input type="radio" name="mode" value="text" ${p.mode === 'text' ? 'checked' : ''}>
           <span><strong>本机提取正文</strong><small>仅发送正文，适合普通 Messages 接口</small></span></label>
         </div>
+        <label class="fallback-option" ${p.mode === 'text' ? 'hidden' : ''}>
+          <input type="checkbox" name="fallback" ${p.fallback ? 'checked' : ''}>
+          读链接失败时，允许自动发送本机提取的正文（可能再次计费）
+        </label>
       </fieldset>
       <p class="video-hint">视频收藏仅根据作品文案总结，不下载或发送视频文件。</p>
       <details ${p.prompt ? 'open' : ''}><summary>${icon('ChevronRight', 14)}自定义总结偏好</summary>
         <textarea aria-label="总结偏好" name="prompt" maxlength="1500" placeholder="例如，优先概括解决了什么问题，保留关键数据。">${esc(p.prompt)}</textarea>
       </details>
-      <p class="privacy">${icon('LockKeyhole', 15)}Key 只保存在当前运行期间的内存中，退出应用后需要重新填写。不会访问钥匙串。</p>
+      <p class="privacy">${icon('LockKeyhole', 15)}Key 只保存在当前运行期间的内存中，退出应用后需要重新填写。不会将密钥写入数据库。</p>
       <div class="ai-feedback" role="status"></div>
       <div class="dialog-actions">
         <button type="button" class="secondary" data-action="ai-probe">${icon('Activity', 16)}测试连接</button>
@@ -107,9 +113,10 @@ function payload(form: HTMLFormElement) {
     ...splitEndpoint(val('base_url'), val('path')),
     auth: val('auth') as Provider['auth'],
     mode: val('mode') as Provider['mode'],
+    fallback: val('mode') === 'web_fetch' && data.has('fallback'),
     prompt: val('prompt'),
   }
-  return { provider, id: form.dataset.profile || null, key: val('key') || null, use_keychain: false }
+  return { provider, id: form.dataset.profile || null, key: val('key') || null, useKeychain: false }
 }
 
 function preview(form: HTMLFormElement, existing?: Profile) {
@@ -120,8 +127,14 @@ function preview(form: HTMLFormElement, existing?: Profile) {
   hint.textContent = url ? `POST ${url}` : '支持粘贴完整的 Messages 地址，也可单独填写路径。'
   hint.title = url
   const key = form.elements.namedItem('key') as HTMLInputElement
-  key.required = !existing || changed
-  if (existing) key.placeholder = changed ? '请求地址已变更，请重新填写密钥' : '已保存，留空沿用原密钥'
+  key.required = !existing || !!existing.needs_key || changed
+  if (existing)
+    key.placeholder = changed
+      ? '请求地址已变更，请重新填写密钥'
+      : existing.needs_key
+        ? '本次运行需要重新填写 API Key'
+        : '留空沿用本次运行中的 Key'
+  form.querySelector<HTMLElement>('.fallback-option')!.hidden = field('mode') !== 'web_fetch'
 }
 
 export class AIConfig {
@@ -149,7 +162,9 @@ export class AIConfig {
     const label = document.querySelector<HTMLElement>('#ai-indicator')!
     label.textContent = this.error
       ? '不可用'
-      : (this.current?.name ?? (this.settings.profiles.length ? '已停用' : '未配置'))
+      : this.settings.profiles.some((p) => p.id === this.settings.active && p.needs_key)
+        ? '需填写 Key'
+        : (this.current?.name ?? (this.settings.profiles.length ? '已停用' : '未配置'))
     label.title = label.textContent
     label.classList.toggle('active-name', !!this.current)
   }
@@ -217,8 +232,7 @@ export class AIConfig {
       }
       case 'ai-delete':
         if (profile) {
-          this
-            .show(`<section class="ai-pane" data-profile="${esc(profile.id)}">${header('删除这项服务？')}
+          this.show(`<section class="ai-pane" data-profile="${esc(profile.id)}">${header('删除这项服务？')}
           <p class="description">删除「${esc(profile.name)}」和当前运行中的 Key。已保存的总结会保留。</p>
           <div class="ai-feedback" role="status"></div><div class="dialog-actions"><button class="secondary" data-action="ai-list" autofocus>取消</button><button class="primary destructive" data-action="ai-remove">删除服务</button></div></section>`)
         }
@@ -235,7 +249,7 @@ export class AIConfig {
     const previous = this.settings
     try {
       if (testing) {
-        const data = input ?? (profile ? { id, provider: profile, key: null, use_keychain: false } : null)
+        const data = input ?? (profile ? { id, provider: profile, key: null, useKeychain: false } : null)
         if (!data) return
         this.report('正在测试 Messages 接口…', 'waiting')
         const start = performance.now()

@@ -15,4 +15,5 @@ tokio = { version = "1", features = ["net", "time", "rt"] }
 url = "2"
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["webp"] }
 tokio = { version = "1", features = ["macros"] }

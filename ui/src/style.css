@@ -14,6 +14,8 @@
     14px/1.5 -apple-system,
     BlinkMacSystemFont,
     'PingFang SC',
+    'Segoe UI',
+    'Microsoft YaHei UI',
     'Helvetica Neue',
     sans-serif;
   font-synthesis: none;
@@ -352,6 +354,12 @@ main {
 #top {
   height: 74px;
 }
+.windows .collapsed #top {
+  padding-left: var(--gap);
+}
+.windows .titlebar {
+  height: 40px;
+}
 #top .expand,
 .collapsed #sidebar {
   display: none;
@@ -558,18 +566,24 @@ h2 {
   align-items: center;
   justify-content: center;
 }
+.destination {
+  display: block;
+  margin-top: 3px;
+  max-width: 100%;
+  max-height: 42px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
+}
 .under-input:not(:empty) {
+  flex-direction: column;
   min-height: 36px;
   padding-top: 8px;
 }
-.welcome .under-input:not(:empty) {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-}
 .welcome:has(.under-input:not(:empty)) .examples {
-  visibility: hidden;
+  display: none;
 }
 .identified {
   display: flex;
@@ -632,11 +646,25 @@ h2 {
 .empty h2 {
   font-size: 18px;
 }
-#results.grid {
+#results.grid > .result-items {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 21px 18px;
   align-content: start;
+}
+#results.virtual {
+  overflow-anchor: none;
+  --row-height: 138px;
+}
+#results.virtual.grid > .result-items {
+  --row-height: 340px;
+  grid-auto-rows: var(--row-height);
+}
+#results.virtual article {
+  height: var(--row-height);
+}
+#results.virtual.grid .artwork {
+  height: 150px;
 }
 article {
   position: relative;
@@ -841,7 +869,7 @@ article h2 {
   order: -1;
 }
 @container (width < 816px) {
-  #results.grid {
+  #results.grid > .result-items {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .grid .artwork {
@@ -849,7 +877,7 @@ article h2 {
   }
 }
 @container (width > 1170px) {
-  #results.grid {
+  #results.grid > .result-items {
     grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
   }
   .grid .artwork {

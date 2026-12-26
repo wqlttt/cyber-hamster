@@ -51,6 +51,9 @@ import {
 import { categories, dateLabel, matches, samples, scopes } from './model'
 import type { Bookmark as Entry, Filter, Metadata, Preferences, Profile } from './model'
 
+const windows = navigator.platform.startsWith('Win')
+const shortcut = (key: string) => (windows ? 'Ctrl+' + key : '⌘ ' + key)
+
 const glyphs = {
   Clapperboard,
   ImagePlus,
@@ -141,8 +144,8 @@ export function shell() {
   <main>
     <div id="top" data-tauri-drag-region>
       ${iconButton('sidebar', 'PanelLeft', '展开侧边栏', 'expand')}
-      <label class="search">${icon('Search', 16)}<input id="search" type="search" placeholder="搜索标题、标签或网址" autocomplete="off" aria-label="搜索收藏"><kbd>⌘ K</kbd></label>
-      <button class="primary new" data-action="add" title="添加链接  ⌘N">${icon('Plus', 18)}添加链接</button>
+      <label class="search">${icon('Search', 16)}<input id="search" type="search" placeholder="搜索标题、标签或网址" autocomplete="off" aria-label="搜索收藏"><kbd>${shortcut('K')}</kbd></label>
+      <button class="primary new" data-action="add" title="添加链接  ${shortcut('N')}">${icon('Plus', 18)}添加链接</button>
     </div>
     <div class="toolbar"><h1 id="title"></h1><span id="total"></span>
       <div class="tools">
@@ -222,11 +225,12 @@ export function addForm(first: boolean, prefs: Preferences) {
     </section>`
 }
 export function identified(item: Metadata, exists: boolean) {
+  const destination = `<span class="destination" title="${esc(item.url)}">${esc(item.url)}</span>`
   if (item.video?.from_share) {
     return `<div class="identified shared-video">${icon('Clapperboard', 16)}<strong>抖音</strong>
       <span class="ellipsis">${esc(item.video.caption || item.title)}</span>
       ${item.video.author ? `<span class="small-tag ellipsis">@${esc(item.video.author)}</span>` : ''}
-      ${exists ? '<span class="duplicate">已收藏</span>' : ''}</div>`
+      ${exists ? '<span class="duplicate">已收藏</span>' : ''}</div>${destination}`
   }
   return `<div class="identified">${logo(item.site, 16)}<strong class="ellipsis">${esc(item.site)}</strong>
     ${icon('ChevronRight', 13)}<span class="ellipsis">${esc(item.category)}</span>
@@ -237,7 +241,7 @@ export function identified(item: Metadata, exists: boolean) {
             .slice(0, 2)
             .map((tag) => `<span class="small-tag ellipsis"># ${esc(tag)}</span>`)
             .join('')
-    }</div>`
+    }</div>${destination}`
 }
 export function empty(filter: Filter, search: string) {
   const star = filter.type === 'scope' && filter.name === scopes[1]
@@ -256,31 +260,22 @@ function tags(item: Entry) {
     .join('')}</div>`
 }
 function artwork(item: Entry) {
-  if (item.video || item.site === '抖音') {
+  if (item.video) {
     return `<div class="artwork video-art ${item.has_cover ? 'with-poster' : ''}">
       ${
         item.has_cover
-          ? `<img class="poster-background" alt=""><img alt="${esc(item.title)}的封面" class="poster" data-cover="${item.id}">
+          ? `<img class="poster-background" alt=""><img alt="${esc(item.title)}的封面" class="poster" data-cover="${item.id}" data-version="${item.cover_version}">
         <span class="video-label">${icon('Play', 11)}视频</span>`
           : `${icon('Clapperboard', 32)}<strong class="ellipsis">${esc(item.site)}</strong>`
       }
     </div>`
   }
   const i = categories.indexOf(item.category)
-  const names: Icon[] = [
-    'BookOpen',
-    'Code2',
-    'Palette',
-    'Film',
-    'NotebookPen',
-    'Coffee',
-    'Wrench',
-    'Globe2',
-  ]
+  const names: Icon[] = ['BookOpen', 'Code2', 'Palette', 'Film', 'NotebookPen', 'Coffee', 'Wrench', 'Globe2']
   const special = samples.some(([site]) => site === item.site)
   return `<div class="artwork tone${i < 0 ? 7 : i} ${item.site === 'GitHub' ? 'dark-cover' : ''}">
       ${special ? logo(item.site, 38) : icon(names[i] || 'Globe2', 33)}<strong class="ellipsis">${esc(item.site)}</strong>
-      ${item.has_cover ? `<img alt="" data-cover="${item.id}">` : ''}</div>`
+      ${item.has_cover ? `<img alt="" data-cover="${item.id}" data-version="${item.cover_version}">` : ''}</div>`
 }
 export function entry(item: Entry) {
   const site = esc(item.site)
@@ -289,7 +284,7 @@ export function entry(item: Entry) {
   return `<article data-id="${item.id}">
     <button class="hit" data-action="detail" title="查看详情" aria-label="查看 ${esc(item.title)}"></button>
     ${artwork(item)}
-    <div class="info"><div class="source">${item.video || item.site === '抖音' ? icon('Clapperboard', 15) : logo(item.site, 15)}<span class="ellipsis">${site}${item.video?.author ? ' · @' + esc(item.video.author) : ''}</span><span class="dot">·</span>${dateLabel(item.saved)}
+    <div class="info"><div class="source">${item.video ? icon('Clapperboard', 15) : logo(item.site, 15)}<span class="ellipsis">${site}${item.video?.author ? ' · @' + esc(item.video.author) : ''}</span><span class="dot">·</span>${dateLabel(item.saved)}
       ${item.status === 'pending' ? `<span class="pending">解析中</span>` : ''}
     </div>
     <h2>${esc(item.title)}</h2>
@@ -307,31 +302,21 @@ export function entry(item: Entry) {
 }
 const close = () => iconButton('close', 'X', '关闭')
 function summary(item: Entry, prefs: Preferences, profile?: Profile) {
-  const douyin = item.site === '抖音'
-  if (douyin) {
-    const ready = !!profile && prefs.online
-    const action = ready ? 'summarize' : profile ? 'settings' : 'configure-ai'
-    const label = !profile ? '配置 AI' : !prefs.online ? '联网设置' : item.summary ? '重新生成' : '解析视频'
-    const source = item.video?.caption ? '将根据作品文案生成一句话总结' : '将尝试读取作品信息，再生成一句话总结'
-    return `<div class="video-ai-entry ${item.summarizing ? 'is-working' : ''}
-      <div class="video-ai-mark">${icon('Sparkles', 17)}</div>
-      <div class="video-ai-copy"><strong>AI 视频解析</strong><span>${item.summarizing ? '正在处理作品信息…' : source}</span></div>
-      ${item.summarizing ? '<span class="working">处理中…</span>' : `<button class="primary video-ai-action" data-action="${action}">${icon('Sparkles', 14)}${label}</button>`}
-      ${item.summary ? `<p class="video-ai-result">${esc(item.summary)}</p>` : ''}
-      ${item.summary_error ? `<p class="summary-error video-ai-error">${esc(item.summary_error)}</p>${profile && /HTTP 422|网页读取工具|读取链接工具|本机提取正文/u.test(item.summary_error) ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>` : ''}` : ''}
-    </div>`
-  }
-  if (item.video && !item.video.caption && !item.summary) {
-    if (item.status === 'pending') return ''
+  if (item.status === 'pending' && (!item.summarizing || (item.video && !item.video.caption))) return ''
+  if (item.video && !item.video.caption) {
     return `<div class="summary-block">
-      <div class="summary-bar">${icon('Clapperboard', 16)}<strong>还没有视频文案</strong><button class="text" data-action="edit">补充文案</button></div>
-      <small>可以手动填写${item.site === '抖音' ? '，或重新粘贴带作品介绍的完整抖音分享文本' : ''}。</small></div>`
+      <div class="summary-bar">${icon('Clapperboard', 16)}<strong>还没有视频文案</strong>
+        <button class="text" data-action="edit">补充文案</button></div>
+      <small>可手动填写${item.site === '抖音' ? '，或粘贴完整的抖音分享文本' : ''}。${prefs.online ? '也可以重新获取公开的作品信息。' : ''}</small>
+      ${prefs.online ? '<button class="text summary-fallback" data-action="retry">重新获取作品信息</button>' : ''}</div>`
   }
   const message = item.video
     ? '视频文案'
     : profile?.mode === 'text'
       ? '提取的正文'
-      : '网址（含查询参数）'
+      : profile?.fallback
+        ? '网址（含查询参数），读取失败时也会发送提取的正文'
+        : '网址（含查询参数）'
   const ready = profile && prefs.online
   const action = ready ? 'summarize' : profile ? 'settings' : 'configure-ai'
   const label = !profile
@@ -344,23 +329,31 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
           ? '重试'
           : '生成总结'
   const hint = ready
-    ? `将${message}发给「${esc(profile.name)}」`
+    ? `将${message}发送至「${esc(profile.name)}」`
     : profile
       ? '联网解析已关闭'
       : '配置模型服务后可生成一句话总结。'
+  if (item.video && item.site === '抖音') {
+    return `<div class="video-ai-entry ${item.summarizing ? 'is-working' : ''}">
+      <div class="video-ai-mark">${icon('Sparkles', 17)}</div>
+      <div class="video-ai-copy"><strong>文案总结</strong><span>${item.summarizing ? '正在概括作品文案…' : hint}</span></div>
+      ${item.summarizing ? '<span class="working">处理中…</span>' : `<button class="primary video-ai-action" data-action="${action}">${label}</button>`}
+      ${item.summary ? `<p class="video-ai-result">${esc(item.summary)}</p>` : ''}
+      ${item.summary_error ? `<p class="summary-error video-ai-error">${esc(item.summary_error)}</p>` : ''}
+    </div>`
+  }
   return `<div class="summary-block">
     <div class="summary-bar">${icon('Sparkles', 16)}<strong>${item.video ? '文案总结' : '一句话总结'}</strong>
     ${item.summary_model ? `<small class="ellipsis">${esc(item.summary_model)}</small>` : ''}
     ${item.summarizing ? '<span class="working">正在总结…</span>' : `<button class="text" data-action="${action}">${label}</button>`}</div>
     ${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
-    ${item.summary_error ? `<p class="summary-error">${esc(item.summary_error)}</p>${profile && /HTTP 422|网页读取工具|读取链接工具|本机提取正文/u.test(item.summary_error) ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>` : ''}` : ''}
+    ${item.summary_error ? `<p class="summary-error">${esc(item.summary_error)}</p>${!item.video && ready && profile.mode === 'web_fetch' ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>` : ''}` : ''}
     ${!item.summarizing ? `<small>${hint}</small>` : ''}
   </div>`
 }
 export function detail(item: Entry, prefs: Preferences, profile?: Profile) {
   const video = item.video
-  const douyin = item.site === '抖音'
-  const videoLike = !!video || douyin
+  const videoLike = !!video
   const captionSource = item.custom_caption ? '手动填写' : video?.from_share ? '分享文案' : '网页文案'
   const description = video ? (video.caption === item.title ? null : video.caption) : item.description
   const status = {
@@ -375,7 +368,7 @@ export function detail(item: Entry, prefs: Preferences, profile?: Profile) {
     ${
       videoLike
         ? `<div class="video-info"><span class="ellipsis">${esc(item.site)}${video?.author ? ' · @' + esc(video.author) : ''}${video?.caption ? ' · ' + captionSource : ''}</span>
-      <button class="text" data-action="choose-cover" title="${item.has_cover ? '选择一张图片' : '选择图片，或按 ⌘V 粘贴截图'}">${icon('ImagePlus', 14)}${item.has_cover ? '更换封面' : '添加封面'}</button></div>`
+      <button class="text" data-action="choose-cover" title="${item.has_cover ? '选择一张图片' : `选择图片，或按 ${shortcut('V')} 粘贴截图`}">${icon('ImagePlus', 14)}${item.has_cover ? '更换封面' : '添加封面'}</button></div>`
         : ''
     }
     <h2 class="detail-name">${esc(item.title)}</h2>
@@ -388,8 +381,9 @@ export function detail(item: Entry, prefs: Preferences, profile?: Profile) {
       ${item.note ? `<div><span>笔记</span><p>${esc(item.note)}</p></div>` : ''}
       <div><span>收藏时间</span>${new Date(item.saved * 1000).toLocaleString('zh-CN')}</div>
     </div>
+    ${item.sync_error ? `<p class="error" role="alert">${esc(item.sync_error)} 可重试。</p>` : ''}
     <div class="status">${icon(item.status === 'unavailable' ? 'CircleAlert' : item.status === 'ready' ? 'CheckCheck' : 'Globe2', 15)}
-       ${status}${item.status !== 'pending' && prefs.online ? `<button class="text" data-action="retry">${icon('RefreshCw', 13)}重新解析</button>` : ''}</div>
+       ${status}${item.status !== 'pending' && prefs.online && (!video || video.caption) ? `<button class="text" data-action="retry">${icon('RefreshCw', 13)}重新解析</button>` : ''}</div>
     <div class="dialog-actions">${iconButton('delete', 'Trash2', '删除收藏', 'danger')}
     ${iconButton('star', 'Star', item.starred ? '取消星标' : '添加星标', item.starred ? 'starred' : '')}
     <button class="secondary" data-action="edit">${icon('Pencil', 15)}编辑</button>
@@ -430,6 +424,6 @@ export function settings(prefs: Preferences, profile?: Profile) {
    <div class="option"><div><strong>AI 配置</strong><p>${profile ? `当前服务为「${esc(profile.name)}」，使用 ${esc(profile.model)}。` : '添加 Messages 接口，为收藏生成一句话总结。'}</p></div>
    <button class="secondary" data-action="configure-ai">管理服务${icon('ChevronRight', 14)}</button></div>
    <p class="privacy">${icon('LockKeyhole', 16)}收藏保存在本机。使用 AI 总结时会向指定服务发送网址或正文。</p>
-   <p class="footnote">关闭窗口后仍在后台运行。按 ⌘ Q 完全退出。</p>
+   <p class="footnote">关闭窗口后仍在后台运行。${windows ? '单击系统托盘图标可重新打开，右键可完全退出。' : '按 ⌘ Q 完全退出。'}</p>
    </section>`
 }

@@ -2,27 +2,62 @@
 use hamster_extract::Metadata;
 use tauri::AppHandle;
 
+#[cfg(any(target_os = "macos", windows, test))]
+const LIMIT: usize = 8192;
+#[cfg(any(target_os = "macos", windows))]
+const LIFETIME: std::time::Duration = std::time::Duration::from_secs(16);
+
+// CF_UNICODETEXT is NUL-terminated and may have trailing allocation padding.
+// Kept independent of Win32 so the format can be tested on every build host.
+#[cfg(any(windows, test))]
+fn decode_windows_text(units: &[u16]) -> Option<String> {
+    let n = units.iter().take(LIMIT + 1).position(|&c| c == 0)?;
+    if n == 0 {
+        return None;
+    }
+    String::from_utf16(&units[..n]).ok()
+}
+
+#[test]
+fn windows_text_is_bounded_and_terminated() {
+    let data: Vec<u16> = "中文分享 🐹\0padding".encode_utf16().collect();
+    assert_eq!(decode_windows_text(&data).as_deref(), Some("中文分享 🐹"));
+    assert_eq!(decode_windows_text(&[0xd800, 0]), None);
+    assert_eq!(decode_windows_text(&[65, 66]), None);
+    assert_eq!(decode_windows_text(&[0]), None);
+    let mut boundary = vec![65; LIMIT];
+    boundary.push(0);
+    assert_eq!(decode_windows_text(&boundary).unwrap().len(), LIMIT);
+    boundary.insert(0, 65);
+    assert_eq!(decode_windows_text(&boundary), None);
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::{copy, current, dismiss, set_enabled, start};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{copy, current, dismiss, set_enabled, start};
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn start(_: AppHandle, _: bool) {}
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn set_enabled(_: &AppHandle, _: bool) {}
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn dismiss(_: &AppHandle) {}
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn current(_: &AppHandle) -> Option<Metadata> {
     None
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn copy(_: &AppHandle, _: &str) -> Result<(), String> {
     Err("当前平台暂不支持剪贴板操作".into())
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{AppHandle, Metadata};
+    use super::{AppHandle, LIFETIME, LIMIT, Metadata};
     use block2::RcBlock;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
@@ -37,8 +72,6 @@ mod mac {
 
     const TEXT: &str = "public.utf8-plain-text";
     const LINK: &str = "public.url";
-    const LIMIT: usize = 8192;
-    const LIFETIME: Duration = Duration::from_secs(16);
 
     #[derive(Default)]
     struct Monitor {
@@ -91,7 +124,12 @@ mod mac {
     }
 
     pub fn current(app: &AppHandle) -> Option<Metadata> {
-        with_monitor(app, |m| m.prompt.as_ref().map(|(item, _)| item.clone()))
+        with_monitor(app, |m| {
+            let (item, since) = m.prompt.as_ref()?;
+            (since.elapsed() < LIFETIME
+                && m.observed == Some(NSPasteboard::generalPasteboard().changeCount()))
+            .then(|| item.clone())
+        })
     }
 
     pub fn dismiss(app: &AppHandle) {

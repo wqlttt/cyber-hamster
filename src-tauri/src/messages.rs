@@ -13,7 +13,33 @@ pub struct Provider {
     pub model: String,
     pub auth: String,
     pub mode: String,
+    #[serde(default)]
+    pub fallback: bool,
     pub prompt: String,
+}
+
+#[derive(Debug)]
+enum Failure {
+    Reader(String),
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(value: String) -> Self {
+        Self::Other(value)
+    }
+}
+impl From<&str> for Failure {
+    fn from(value: &str) -> Self {
+        Self::Other(value.into())
+    }
+}
+impl From<Failure> for String {
+    fn from(value: Failure) -> String {
+        match value {
+            Failure::Reader(s) | Failure::Other(s) => s,
+        }
+    }
 }
 
 const BAD_BASE: &str = "请填写 HTTPS 地址。本机服务也可使用 http://localhost 或回环 IP。";
@@ -147,62 +173,60 @@ fn same_page(a: &Url, b: &Url) -> bool {
 }
 
 // Look for validation fields, never relay untrusted response bodies or echoed inputs.
-fn validation_hint(body: &[u8], tool: Option<&str>) -> &'static str {
+fn validation_hint(body: &[u8], tool: Option<&str>) -> Failure {
     let body = String::from_utf8_lossy(body).to_ascii_lowercase();
-    if [
-        "deepseek_read_url",
-        "web_fetch",
-        "tools",
-        "tool_choice",
-        "input_schema",
-    ]
-    .iter()
-    .any(|k| body.contains(k))
+    if tool.is_some()
+        && [
+            "deepseek_read_url",
+            "web_fetch",
+            "tools",
+            "tool_choice",
+            "input_schema",
+        ]
+        .iter()
+        .any(|k| body.contains(k))
     {
-        if tool == Some(DEEPSEEK_TOOL) {
-            return "DeepSeek 拒绝了阅读链接工具。请使用 deepseek-flash，或改用本机提取正文。";
-        }
-        return TOOL_REJECTED;
+        return Failure::Reader(TOOL_REJECTED.into());
     }
     if body.contains("model") || body.contains("模型") {
-        return "服务未接受模型参数，请核对模型 ID 和使用权限。";
+        return "服务未接受模型参数，请核对模型 ID 和使用权限。".into();
     }
     if body.contains("max_tokens") || body.contains("context length") {
-        return "服务的 token 限制与本次请求不符，请检查模型的输出和上下文限制。";
+        return "服务的 token 限制与本次请求不符，请检查模型的输出和上下文限制。".into();
     }
     if body.contains("messages[") || body.contains("messages.") || body.contains("messages\",") {
-        return "服务拒绝了 messages 参数。请确认配置的地址支持 Anthropic Messages 格式。";
+        return "服务拒绝了 messages 参数。请确认配置的地址支持 Anthropic Messages 格式。".into();
     }
-    if tool.is_some() {
-        "带网页读取工具的请求被拒绝。请核对模型和接口，或改用本机提取正文。"
-    } else {
-        "基础消息参数被拒绝。请核对模型 ID 和 Messages 接口地址。"
+    "基础消息参数被拒绝。请核对模型 ID 和 Messages 接口地址。".into()
+}
+
+fn http_error(code: u16, reason: Failure) -> Failure {
+    match reason {
+        Failure::Reader(s) => Failure::Reader(format!("HTTP {code} · {s}")),
+        Failure::Other(s) => Failure::Other(format!("HTTP {code} · {s}")),
     }
 }
 
-pub fn should_fallback_to_text(error: &str) -> bool {
-    error == NO_FETCH
-        || error.starts_with("模型服务不允许读取这个网址")
-        || error.starts_with("模型服务无法访问原网页")
-        || error.starts_with("模型的网页读取服务暂时不可用")
-        || error == TOOL_REJECTED
-        || error.starts_with("带网页读取工具的请求被拒绝")
-}
-
-async fn post(p: &Provider, key: &str, mut request: Value) -> Result<Value, String> {
+async fn post(p: &Provider, key: &str, mut request: Value) -> Result<Value, Failure> {
     let endpoint = validate(p)?;
     if deepseek(&endpoint) {
         // Keep the short test and summaries within their output limits.
         request["thinking"] = json!({"type":"disabled"});
     }
     validate_key(key)?;
-    let client = Client::builder()
-        .no_proxy()
-        .redirect(Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(connection_error)?;
+    static POOL: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    let client = if let Some(client) = POOL.get() {
+        client
+    } else {
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(connection_error)?;
+        POOL.get_or_init(|| client)
+    };
     let (name, value) = if p.auth == "api_key" {
         ("x-api-key", HeaderValue::from_str(key))
     } else {
@@ -236,13 +260,16 @@ async fn post(p: &Provider, key: &str, mut request: Value) -> Result<Value, Stri
                     let size = chunk.len().min(8192 - bytes.len());
                     bytes.extend_from_slice(&chunk[..size]);
                 }
-                validation_hint(&bytes, request["tools"][0]["name"].as_str())
+                return Err(http_error(
+                    code,
+                    validation_hint(&bytes, request["tools"][0]["name"].as_str()),
+                ));
             }
             413 => "内容超出接口限制。",
             429 => "请求过于频繁或额度不足，请稍后再试。",
             _ => "模型服务暂时不可用，请稍后再试。",
         };
-        return Err(format!("HTTP {code} · {reason}"));
+        return Err(http_error(code, reason.into()));
     }
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(connection_error)? {
@@ -263,7 +290,7 @@ enum Reader {
 // Both APIs can return HTTP 200 with a failed tool result. DeepSeek returns
 // encrypted page content in a signature, never in the document's data field.
 // https://api-docs.deepseek.com/zh-cn/guides/web_tools/
-fn answer(reply: &Value, expected: Option<(&Url, Reader)>) -> Result<String, String> {
+fn answer(reply: &Value, expected: Option<(&Url, Reader)>) -> Result<String, Failure> {
     if reply.get("error").is_some_and(|e| !e.is_null()) || reply["type"] == "error" {
         return Err(BAD_REPLY.into());
     }
@@ -292,18 +319,18 @@ fn answer(reply: &Value, expected: Option<(&Url, Reader)>) -> Result<String, Str
                         .as_ref()
                         .is_none_or(|target| !same_page(target, expected.unwrap().0))
                 {
-                    return Err(NO_FETCH.into());
+                    return Err(Failure::Reader(NO_FETCH.into()));
                 }
                 read_target = target;
                 read_id = Some(
                     block["id"]
                         .as_str()
                         .filter(|id| !id.is_empty())
-                        .ok_or(NO_FETCH)?,
+                        .ok_or_else(|| Failure::Reader(NO_FETCH.into()))?,
                 );
             }
             Some("web_fetch_tool_result") => {
-                let (page, reader) = expected.ok_or(NO_FETCH)?;
+                let (page, reader) = expected.ok_or_else(|| Failure::Reader(NO_FETCH.into()))?;
                 let result = &block["content"];
                 if result["type"] == "web_fetch_tool_result_error" {
                     let message = match result["error_code"].as_str() {
@@ -316,7 +343,7 @@ fn answer(reply: &Value, expected: Option<(&Url, Reader)>) -> Result<String, Str
                         Some("unavailable") => "模型的网页读取服务暂时不可用，请稍后重试。",
                         _ => NO_FETCH,
                     };
-                    return Err(message.into());
+                    return Err(Failure::Reader(message.into()));
                 }
                 let fetched_url = result["url"].as_str().and_then(|s| Url::parse(s).ok());
                 let content_present = match reader {
@@ -342,7 +369,7 @@ fn answer(reply: &Value, expected: Option<(&Url, Reader)>) -> Result<String, Str
                 };
                 if ready || result["type"] != "web_fetch_result" || !url_matches || !content_present
                 {
-                    return Err(NO_FETCH.into());
+                    return Err(Failure::Reader(NO_FETCH.into()));
                 }
                 ready = true;
             }
@@ -351,7 +378,7 @@ fn answer(reply: &Value, expected: Option<(&Url, Reader)>) -> Result<String, Str
         }
     }
     if !ready {
-        return Err(NO_FETCH.into());
+        return Err(Failure::Reader(NO_FETCH.into()));
     }
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() {
@@ -366,7 +393,9 @@ pub async fn test(p: &Provider, key: &str) -> Result<(), String> {
         "model":p.model,"max_tokens":128,
         "messages":[{"role":"user","content":"只回复 OK。"}]
     });
-    answer(&post(p, key, request).await?, None).map(|_| ())
+    answer(&post(p, key, request).await?, None)
+        .map(|_| ())
+        .map_err(String::from)
 }
 
 /// A video is represented by its caption, even for a web-fetch profile.
@@ -391,12 +420,41 @@ pub async fn summarize_video(p: &Provider, key: &str, caption: &str) -> Result<S
     Ok(text)
 }
 
-pub async fn summarize(
+// The second request may contain private article text. Only poll the local
+// extractor after an opted-in reader failure, and recheck permission after each await.
+pub async fn summarize_page(
+    provider: &Provider,
+    key: &str,
+    url: &str,
+    body: Option<&str>,
+    permitted: impl Fn() -> Result<(), String>,
+    local: impl Future<Output = Option<String>>,
+) -> Result<String, String> {
+    permitted()?;
+    let result = summarize(provider, key, url, body).await;
+    if provider.mode == "web_fetch"
+        && provider.fallback
+        && matches!(result, Err(Failure::Reader(_)))
+    {
+        permitted()?;
+        if let Some(text) = local.await {
+            permitted()?;
+            let mut fallback = provider.clone();
+            fallback.mode = "text".into();
+            return summarize(&fallback, key, url, Some(&text))
+                .await
+                .map_err(String::from);
+        }
+    }
+    result.map_err(String::from)
+}
+
+async fn summarize(
     p: &Provider,
     key: &str,
     url: &str,
     body: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let (request, expected) = summary_request(p, url, body)?;
     let reply = post(p, key, request).await?;
     let text = answer(
@@ -434,7 +492,7 @@ fn summary_request(
         } else {
             request["tools"] = json!([{
                 "type":"web_fetch_20250910","name":"web_fetch","max_uses":1,
-                "allowed_domains":[page.host_str().ok_or(NO_FETCH)?],"max_content_tokens":6000
+                "allowed_domains":[page.host_str().ok_or_else(|| Failure::Reader(NO_FETCH.into()))?],"max_content_tokens":6000
             }]);
             (Reader::Anthropic, "web_fetch")
         };
@@ -473,6 +531,7 @@ mod tests {
             model: "claude-opus-5-5".into(),
             auth: "api_key".into(),
             mode: "text".into(),
+            fallback: false,
             prompt: "突出主要用途".into(),
         }
     }
@@ -484,35 +543,37 @@ mod tests {
             "http://{}/proxy/v1/",
             socket.local_addr().unwrap()
         ));
-        let handle = thread::spawn(move || {
-            let (mut connection, _) = socket.accept().unwrap();
-            connection
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(&connection);
-            let mut head = String::new();
-            while !head.ends_with("\r\n\r\n") {
-                assert!(reader.read_line(&mut head).unwrap() > 0);
-            }
-            let size = head
-                .to_ascii_lowercase()
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length: "))
-                .unwrap()
-                .parse()
-                .unwrap();
-            let mut buf = vec![0; size];
-            reader.read_exact(&mut buf).unwrap();
-            let raw = response.to_string();
-            let redirect = if status == 307 {
-                "Location: /unexpected\r\n"
-            } else {
-                ""
-            };
-            write!(connection,"HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\n{redirect}Content-Length: {}\r\nConnection: close\r\n\r\n{raw}",raw.len()).unwrap();
-            (head, serde_json::from_slice(&buf).unwrap())
-        });
+        let handle = thread::spawn(move || respond(&socket, status, response));
         (p, handle)
+    }
+
+    fn respond(socket: &TcpListener, status: u16, response: Value) -> (String, Value) {
+        let (mut connection, _) = socket.accept().unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(&connection);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut head).unwrap() > 0);
+        }
+        let size = head
+            .to_ascii_lowercase()
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut buf = vec![0; size];
+        reader.read_exact(&mut buf).unwrap();
+        let raw = response.to_string();
+        let redirect = if status == 307 {
+            "Location: /unexpected\r\n"
+        } else {
+            ""
+        };
+        write!(connection,"HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\n{redirect}Content-Length: {}\r\nConnection: close\r\n\r\n{raw}",raw.len()).unwrap();
+        (head, serde_json::from_slice(&buf).unwrap())
     }
 
     #[test]
@@ -628,7 +689,7 @@ mod tests {
             MAX_TEXT_CHARS + 1
         );
         assert_eq!(
-            summarize(&p, KEY, ARTICLE, Some(" ")).await.unwrap_err(),
+            String::from(summarize(&p, KEY, ARTICLE, Some(" ")).await.unwrap_err()),
             NO_TEXT
         );
     }
@@ -730,6 +791,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_hints_preserve_reader_errors_and_do_not_retry_auth_or_model_failures() {
+        for (code, msg, reader) in [
+            (400, "unknown web_fetch tool", true),
+            (422, "unsupported tools", true),
+            (422, "invalid model", false),
+            (401, "bad key", false),
+        ] {
+            let (mut p, handle) = gateway(code, json!({"error":msg}));
+            p.mode = "web_fetch".into();
+            let error = summarize(&p, KEY, ARTICLE, None).await.unwrap_err();
+            handle.join().unwrap();
+            assert_eq!(matches!(error, Failure::Reader(_)), reader);
+            assert!(String::from(error).contains(&code.to_string()));
+        }
+    }
+
+    #[tokio::test]
+    async fn fallback_needs_consent_and_rechecks_after_extraction() {
+        for phase in 0..3 {
+            let (mut p, handle) = gateway(422, json!({"error":"unsupported tools"}));
+            p.mode = "web_fetch".into();
+            p.fallback = phase != 0;
+            let calls = std::cell::Cell::new(0);
+            let error = summarize_page(
+                &p,
+                KEY,
+                ARTICLE,
+                None,
+                || {
+                    calls.set(calls.get() + 1);
+                    if phase > 0 && calls.get() > phase {
+                        return Err("取消".into());
+                    }
+                    Ok(())
+                },
+                async {
+                    assert_eq!(phase, 2, "unexpected extraction");
+                    Some("本机正文".into())
+                },
+            )
+            .await
+            .unwrap_err();
+            handle.join().unwrap();
+            if phase == 0 {
+                assert!(error.contains("422"));
+            } else {
+                assert_eq!(error, "取消");
+            }
+            assert_eq!(calls.get(), phase + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn opted_in_reader_rejection_retries_once_with_only_the_text() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut p = profile(&format!("http://{}", socket.local_addr().unwrap()));
+        p.mode = "web_fetch".into();
+        p.fallback = true;
+        let handle = thread::spawn(move || {
+            let first = respond(&socket, 400, json!({"error":"unsupported web_fetch"}));
+            let second = respond(
+                &socket,
+                200,
+                json!({"content":[{"type":"text","text":"本机正文总结。"}]}),
+            );
+            (first.1, second.1)
+        });
+        let summary = summarize_page(&p, KEY, ARTICLE, None, || Ok(()), async {
+            Some("测试正文".into())
+        })
+        .await
+        .unwrap();
+        assert_eq!(summary, "本机正文总结。");
+        let (first, second) = handle.join().unwrap();
+        assert!(first["tools"].is_array() && first.to_string().contains(ARTICLE));
+        assert!(second.get("tools").is_none() && second.to_string().contains("测试正文"));
+        assert!(!second.to_string().contains(ARTICLE));
+    }
+
+    #[tokio::test]
     async fn never_follow_redirects_or_report_untrusted_details() {
         for code in [307, 401, 404, 429, 500] {
             let (p, handle) = gateway(code, json!({"error":KEY}));
@@ -740,6 +881,6 @@ mod tests {
         let (p, handle) = gateway(200, json!({"content":[{"type":"text","text":KEY}]}));
         let error = summarize(&p, KEY, ARTICLE, Some("正文")).await.unwrap_err();
         handle.join().unwrap();
-        assert!(!error.contains(KEY));
+        assert!(!String::from(error).contains(KEY));
     }
 }

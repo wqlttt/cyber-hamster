@@ -266,20 +266,43 @@ async fn live_wikipedia() {
 }
 
 #[tokio::test]
-#[ignore = "uses public sites and their image CDNs"]
-async fn live_bookmark_examples() {
-    for (url, site, category) in [
-        ("https://github.com/rust-lang/rust", "GitHub", "开发技术"),
-        ("https://www.figma.com/", "Figma", "设计灵感"),
-    ] {
-        let data = enrich(url).await.unwrap();
-        println!("{data:#?}");
-        assert_eq!(data.site, site);
-        assert_eq!(data.category, category);
-        if let Some(src) = data.image {
-            let image = fetch_image(&src).await.unwrap();
-            println!("{} fetched {} bytes", site, image.len());
-            assert!(!image.is_empty() && image.len() <= 4 * 1024 * 1024);
+#[ignore = "uses GitHub and its image CDN"]
+async fn live_bookmark_examples_github() {
+    live_preview("https://github.com/rust-lang/rust", "GitHub", "开发技术").await;
+}
+
+#[tokio::test]
+#[ignore = "uses Figma and its image CDN"]
+async fn live_bookmark_examples_figma() {
+    live_preview("https://www.figma.com/", "Figma", "设计灵感").await;
+}
+
+async fn live_preview(url: &str, site: &str, category: &str) {
+    let data = enrich(url)
+        .await
+        .unwrap_or_else(|e| panic!("{site} 页面: {e}"));
+    assert_eq!(data.site, site);
+    assert_eq!(data.category, category);
+    if let Some(src) = data.image {
+        let image = fetch_image(&src)
+            .await
+            .unwrap_or_else(|e| panic!("{site} 预览图: {e}"));
+        println!("{} fetched {} bytes", site, image.len());
+        assert!(!image.is_empty() && image.len() <= 4 * 1024 * 1024);
+        if image.starts_with(b"RIFF") {
+            let mut reader = image::ImageReader::with_format(
+                std::io::Cursor::new(image),
+                image::ImageFormat::WebP,
+            );
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(6000);
+            limits.max_image_height = Some(6000);
+            limits.max_alloc = Some(64 * 1024 * 1024);
+            reader.limits(limits);
+            assert!(
+                reader.decode().is_ok(),
+                "{site} WebP preview should be decodable"
+            );
         }
     }
 }
@@ -394,4 +417,112 @@ fn prose_limits_depth_and_unicode_characters() {
     let text = extract_prose(&html).unwrap();
     assert!(text.starts_with("样例\n知🦔识"));
     assert_eq!(text.chars().count(), 12_000);
+}
+
+#[test]
+fn adjacent_destinations_are_rejected_but_redirect_parameters_survive() {
+    for separator in ["", "，", "。", "、", "）", " / ", "，也看看"] {
+        let pair = format!("https://example.com/first{separator}HTTPS://example.org/second");
+        assert!(identify(&pair).is_err(), "{pair}");
+        assert!(identify_share(&pair).is_err(), "{pair}");
+    }
+    assert_eq!(
+        identify_share("https://example.com/item?id=7，点击查看")
+            .unwrap()
+            .url,
+        "https://example.com/item?id=7"
+    );
+    let title = "https://example.com/wiki/你好，世界";
+    assert_eq!(
+        identify_share(title).unwrap().url,
+        identify(title).unwrap().url
+    );
+    let redirect = "https://example.com/go?next=https://example.org/b?a=1#hello";
+    assert_eq!(identify(redirect).unwrap().url, redirect);
+    let short = "https://v.douyin.com/abCD/";
+    assert_eq!(
+        identify_share(&format!("{short}复制此链接，打开抖音 搜索"))
+            .unwrap()
+            .url,
+        short
+    );
+    let share = identify_share(&format!(
+        "复制打开抖音，看看【小李的作品】分享 {short}，点击打开"
+    ))
+    .unwrap();
+    assert_eq!(share.url, short);
+    assert_eq!(share.video.unwrap().caption.as_deref(), Some("分享"));
+    assert!(
+        identify("https://www.douyin.com/user/abc")
+            .unwrap()
+            .video
+            .is_none()
+    );
+}
+
+#[test]
+fn articles_about_verification_are_not_challenge_pages() {
+    for title in [
+        "How CAPTCHA works",
+        "CAPTCHA - 维基百科，自由的百科全书",
+        "安全验证的设计与实现",
+        "Captcha integration tutorial",
+        "用 Rust 识别验证码",
+    ] {
+        let article = format!(
+            "<title>{title}</title><article><p>这一篇文章主要介绍如何在网站中使用验证组件以及界面交互的常见问题。</p></article>"
+        );
+        assert_eq!(parse_html(WIKI, &article).unwrap().title, title);
+        assert!(extract_prose(&article).is_some());
+    }
+    for page in [
+        "<title>Attention Required! | Cloudflare</title>",
+        "<title>安全验证 - 访问受限</title>",
+        "<title>Just a moment...</title><meta property='og:title' content='正常标题'>",
+        "<title>请稍候</title><form id='challenge-form'></form>",
+    ] {
+        assert!(parse_html(WIKI, page).is_err(), "{page}");
+    }
+}
+
+#[test]
+fn a_related_video_does_not_replace_the_main_article() {
+    let video = r#"<script type="application/ld+json">{"@type":"VideoObject","name":"推荐视频","description":"无关文案"}</script>"#;
+    let news = r#"<script type="application/ld+json">{"@type":["CreativeWork","NewsArticle"],"headline":"专栏正文"}</script>"#;
+    for html in [
+        format!("{video}{news}"),
+        format!("{news}{video}"),
+        format!("<title>专栏正文</title><article><p>本文</p></article>{video}"),
+    ] {
+        let item = parse_html("https://example.com/news", &html).unwrap();
+        assert!(item.video.is_none() && item.confirmed_page);
+        assert_eq!(item.title, "专栏正文");
+        assert_ne!(item.description, "无关文案");
+    }
+    let html=format!("{news}<script type='application/ld+json'>{{\"@type\":\"WebPage\",\"mainEntity\":{{\"@id\":\"#watch\"}}}}</script>
+        <script type='application/ld+json'>[{{\"@graph\":[{{\"@id\":\"#watch\",\"@type\":\"VideoObject\",\"name\":\"主视频\"}}]}}]</script>");
+    let item = parse_html("https://example.com/watch", &html).unwrap();
+    assert_eq!(item.video.unwrap().caption.as_deref(), Some("主视频"));
+}
+
+#[test]
+fn short_links_can_resolve_to_articles_without_converting_landing_pages() {
+    let url = "https://b23.tv/ABC";
+    assert!(identify(url).unwrap().video.is_some());
+    for article in [
+        parse_html(
+            url,
+            "<title>专栏</title><meta property='og:type' content='article'>",
+        )
+        .unwrap(),
+        parse_html(
+            "https://www.bilibili.com/read/cv123",
+            "<title>读书笔记</title>",
+        )
+        .unwrap(),
+    ] {
+        assert!(article.confirmed_page && article.video.is_none());
+    }
+    let home = parse_html("https://www.bilibili.com/", "<title>首页</title>").unwrap();
+    assert!(!home.confirmed_page);
 }

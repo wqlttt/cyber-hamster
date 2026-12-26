@@ -18,30 +18,6 @@ pub(super) fn is_video(v: &Value) -> bool {
             .is_some_and(|types| types.iter().any(|t| t == "VideoObject"))
 }
 
-// Only use a top-level VideoObject, a declared main entity, or an unambiguous
-// entry in a graph. In particular, don't descend into ItemList recommendations.
-pub(super) fn schema(data: &Value) -> Option<&Value> {
-    if is_video(data) {
-        return Some(data);
-    }
-    let main = &data["mainEntity"];
-    if is_video(main) {
-        return Some(main);
-    }
-    let nodes = data.as_array().or_else(|| data["@graph"].as_array())?;
-    for main in nodes.iter().filter_map(|v| v.get("mainEntity")) {
-        if is_video(main) {
-            return Some(main);
-        }
-        if let Some(id) = main["@id"].as_str().or_else(|| main.as_str()) {
-            return nodes.iter().find(|v| is_video(v) && v["@id"] == id);
-        }
-    }
-    let mut videos = nodes.iter().filter(|v| is_video(v));
-    let first = videos.next()?;
-    videos.next().is_none().then_some(first)
-}
-
 fn author(value: &Value) -> Option<&str> {
     match value {
         Value::String(s) => Some(s),

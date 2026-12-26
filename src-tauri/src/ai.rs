@@ -4,7 +4,7 @@ use crate::{
     messages::{self, Provider},
     notify,
     profiles::{Profile, Profiles, Settings},
-    store::{Bookmark, Library, Result},
+    store::{Bookmark, Library, Result, Task},
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::sync::Semaphore;
@@ -34,6 +34,13 @@ pub async fn ai_settings(app: AppHandle, window: WebviewWindow) -> Result<Settin
     with_profiles(app, Profiles::list).await
 }
 
+fn cancel(app: &AppHandle, automatic_only: bool) -> Result<()> {
+    for id in app.state::<Library>().cancel_ai(automatic_only)? {
+        notify(app, id);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn ai_save(
     app: AppHandle,
@@ -44,10 +51,15 @@ pub async fn ai_save(
     use_keychain: Option<bool>,
 ) -> Result<Settings> {
     main_only(&window)?;
-    with_profiles(app, move |p| {
+    let changed = id.clone();
+    let settings = with_profiles(app.clone(), move |p| {
         p.save(id, provider, key, use_keychain.unwrap_or(false))
     })
-    .await
+    .await?;
+    if changed.is_some() && changed == settings.active {
+        cancel(&app, false)?;
+    }
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -57,7 +69,9 @@ pub async fn ai_activate(
     id: Option<String>,
 ) -> Result<Settings> {
     main_only(&window)?;
-    with_profiles(app, move |p| p.activate(id)).await
+    let settings = with_profiles(app.clone(), move |p| p.activate(id)).await?;
+    cancel(&app, false)?;
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -68,10 +82,15 @@ pub async fn ai_delete(
     remove_keychain: Option<bool>,
 ) -> Result<Settings> {
     main_only(&window)?;
-    with_profiles(app, move |p| {
-        p.delete(&id, remove_keychain.unwrap_or(false))
+    let (settings, active) = with_profiles(app.clone(), move |p| {
+        let active = p.list()?.active.as_ref() == Some(&id);
+        Ok((p.delete(&id, remove_keychain.unwrap_or(false))?, active))
     })
-    .await
+    .await?;
+    if active {
+        cancel(&app, false)?;
+    }
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -80,7 +99,11 @@ pub async fn ai_automatic(app: AppHandle, window: WebviewWindow, value: bool) ->
     if value && !app.state::<Library>().preferences()?.online {
         return Err("请先在通用设置中开启联网解析".into());
     }
-    with_profiles(app, move |p| p.set_automatic(value)).await
+    let settings = with_profiles(app.clone(), move |p| p.set_automatic(value)).await?;
+    if !value {
+        cancel(&app, true)?;
+    }
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -119,6 +142,10 @@ impl Job {
         self.text_once || self.profile.provider.mode == "text"
     }
 
+    pub fn prepare_text(&self) -> bool {
+        self.needs_text() || self.profile.provider.fallback
+    }
+
     fn permitted(&self, settings: &Settings) -> bool {
         settings.active.as_deref() == Some(&self.profile.id)
             && (!self.automatic || settings.automatic)
@@ -145,13 +172,16 @@ fn selected(settings: Settings, automatic: bool) -> Option<Job> {
 
 // Called only on a new insert. Re-parsing metadata or opening a collection never
 // sends existing bookmarks to a model.
-pub fn new_bookmark(app: &AppHandle, item: &Bookmark) -> Option<Job> {
+pub fn new_bookmark(app: &AppHandle, item: &Bookmark, page: &Task) -> Option<(Job, Task)> {
     let job = selected(app.state::<Profiles>().list().ok()?, true)?;
     if item.data.video.is_some() && !job.allow_video {
         return None;
     }
-    app.state::<Library>().begin_summary(item.id).ok()?;
-    Some(job)
+    let task = app
+        .state::<Library>()
+        .begin_summary(item.id, Some(page))
+        .ok()?;
+    Some((job, task))
 }
 
 #[tauri::command]
@@ -173,15 +203,17 @@ pub async fn summarize_link(
         return Err("请先开启联网解析".into());
     }
     let item = db.get(id)?;
-    db.begin_summary(id)?;
-    notify(&app);
-    enqueue(app, id, item.data.url, job, None);
+    let task = db.begin_summary(id, None)?;
+    notify(&app, id);
+    enqueue(app, item.data.url, job, task, None);
     Ok(())
 }
 
-fn check(app: &AppHandle, id: i64, job: &Job) -> Result<()> {
+fn check(app: &AppHandle, task: &Task, job: &Job) -> Result<()> {
+    let id = task.id;
     let db = app.state::<Library>();
-    if !db.preferences()?.online
+    if task.cancelled()
+        || !db.preferences()?.online
         || db.get(id).is_err()
         || !job.permitted(&app.state::<Profiles>().list()?)
     {
@@ -192,13 +224,14 @@ fn check(app: &AppHandle, id: i64, job: &Job) -> Result<()> {
 
 async fn run(
     app: &AppHandle,
-    id: i64,
+    task: &Task,
     url: &str,
     job: &Job,
-    extracted: Option<String>,
+    mut extracted: Option<String>,
 ) -> Result<String> {
+    let id = task.id;
     let _slot = SLOTS.acquire().await.map_err(|_| "总结任务已取消")?;
-    check(app, id, job)?;
+    check(app, task, job)?;
     let video = app.state::<Library>().get(id)?.data.video;
     let caption = if let Some(video) = video {
         if !job.allow_video {
@@ -216,7 +249,7 @@ async fn run(
     let body = if caption.is_none() && job.needs_text() {
         // Automatic mode reuses the metadata request, including its failure.
         let text = if job.automatic {
-            extracted
+            extracted.take()
         } else {
             hamster_extract::enrich_with_text(url)
                 .await
@@ -237,39 +270,43 @@ async fn run(
         )
     })
     .await?;
-    check(app, id, job)?;
     if let Some(caption) = caption {
+        check(app, task, job)?;
         return messages::summarize_video(&job.profile.provider, &key, &caption).await;
     }
     let mut provider = job.profile.provider.clone();
     if job.text_once {
         provider.mode = "text".into();
     }
-    let result = messages::summarize(&provider, &key, url, body.as_deref()).await;
-    if provider.mode == "web_fetch"
-        && messages::should_fallback_to_text(
-            result.as_ref().err().map(String::as_str).unwrap_or(""),
-        )
-    {
-        // A server-side reader can be unavailable, blocked, or return a response
-        // shape the gateway does not preserve. Keep the user's URL mode as the
-        // first attempt, then use the same model with locally extracted text.
-        if let Ok((_, Some(text))) = hamster_extract::enrich_with_text(url).await {
-            let mut local = provider;
-            local.mode = "text".into();
-            return messages::summarize(&local, &key, url, Some(&text)).await;
-        }
-    }
-    result
+    messages::summarize_page(
+        &provider,
+        &key,
+        url,
+        body.as_deref(),
+        || check(app, task, job),
+        async {
+            if job.automatic {
+                extracted
+            } else {
+                hamster_extract::enrich_with_text(url)
+                    .await
+                    .ok()
+                    .and_then(|(_, text)| text)
+            }
+        },
+    )
+    .await
 }
 
-pub fn enqueue(app: AppHandle, id: i64, url: String, job: Job, extracted: Option<String>) {
+pub fn enqueue(app: AppHandle, url: String, job: Job, task: Task, extracted: Option<String>) {
     tauri::async_runtime::spawn(async move {
-        let result = run(&app, id, &url, &job, extracted).await;
-        let _ = app
-            .state::<Library>()
-            .finish_summary(id, &job.profile.provider.model, result);
-        notify(&app);
+        let result = task.run(run(&app, &task, &url, &job, extracted)).await;
+        if let Some(result) = result {
+            let _ =
+                app.state::<Library>()
+                    .finish_summary(&task, &job.profile.provider.model, result);
+        }
+        notify(&app, task.id);
     });
 }
 
@@ -291,6 +328,7 @@ mod tests {
                     model: "claude-opus-5-5".into(),
                     auth: "api_key".into(),
                     mode: "web_fetch".into(),
+                    fallback: false,
                     prompt: String::new(),
                 },
             }],

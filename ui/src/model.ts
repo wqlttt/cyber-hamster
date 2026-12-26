@@ -22,6 +22,8 @@ export type Bookmark = Metadata & {
   summarizing: boolean
   summary_error: string | null
   has_cover: boolean
+  cover_version: number
+  sync_error?: string | null
   custom_cover: boolean
   custom_caption: boolean
   note: string
@@ -52,28 +54,41 @@ export function matches(item: Bookmark, filter: Filter) {
   if (filter.name === scopes[2]) return Date.now() / 1000 - item.saved < 7 * 86400
   return true
 }
+const searchCache = new WeakMap<Bookmark, string>()
+const titles = new Intl.Collator('zh-CN')
 export function visibleItems(items: Bookmark[], filter: Filter, query: string, sort: string) {
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const words = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .map((word) => word.replace(/^#/, ''))
+    .filter(Boolean)
   const result = items.filter((item) => {
     if (!matches(item, filter)) return false
-    const text = [
-      item.title,
-      item.site,
-      item.url,
-      item.category,
-      item.description,
-      item.note,
-      item.summary,
-      item.video?.author,
-      item.video?.caption,
-      ...item.tags,
-    ]
-      .join(' ')
-      .toLowerCase()
-    return words.every((word) => text.includes(word.replace(/^#/, '')))
+    if (!words.length) return true
+    let text = searchCache.get(item)
+    if (text === undefined) {
+      text = [
+        item.title,
+        item.site,
+        item.url,
+        item.category,
+        item.description,
+        item.note,
+        item.summary,
+        item.video?.author,
+        item.video?.caption,
+        ...item.tags,
+      ]
+        .join(' ')
+        .toLowerCase()
+      searchCache.set(item, text)
+    }
+    const haystack = text
+    return words.every((word) => haystack.includes(word))
   })
   if (sort === 'old') result.reverse()
-  if (sort === 'name') result.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'))
+  if (sort === 'name') result.sort((a, b) => titles.compare(a.title, b.title))
   return result
 }
 export function dateLabel(seconds: number) {
@@ -88,24 +103,78 @@ export function dateLabel(seconds: number) {
   })
 }
 
-export function extract(value: string) {
+// A second scheme belongs to the same destination only as an embedded
+// parameter, such as ?next=https://example.org/. Never concatenate two links.
+function candidate(value: string) {
   const text = value.trim()
-  const matches = text.match(/https?:\/\/[^\s<>“”"「」]+/giu)
-  if (matches?.length !== 1 || (!/\s/u.test(text) && text === matches[0])) return text
-  return matches[0].replace(/[，。！？；、）】》]+$/u, '')
-}
-
-export function linkInput(value: string) {
-  const url = extract(value)
-  if (url === value.trim() || !/复制打开抖音|看看【/.test(value)) return { url }
-  try {
-    if (/(^|\.)(?:ies)?douyin\.com$/i.test(new URL(url).hostname)) {
-      return { url: url.split('复制此链接')[0], share: value }
+  const start = text.search(/https?:\/\//i)
+  if (start < 0) return { url: text }
+  const rest = text.slice(start)
+  for (const match of rest.matchAll(/https?:\/\//gi)) {
+    if (match.index === 0) continue
+    const prefix = rest.slice(0, match.index)
+    if (!/[?#][^\s<>“”"「」，。！？；、]*=$/u.test(prefix)) {
+      return { url: text, error: '检测到多个链接，请一次只粘贴一个网址。' }
     }
-  } catch {
-    // The Rust validator reports malformed or ambiguous input on submission.
+  }
+  let url = rest.split(/[\s<>“”"「」]/u, 1)[0]
+  // Keep punctuation inside Chinese page titles and query values. An ASCII
+  // destination followed by a sentence separator is a common pasted share.
+  const boundary = url.search(/[，。！？；、]/u)
+  if (
+    boundary > 0 &&
+    (start > 0 ||
+      url !== text ||
+      (/^[\x21-\x7e]+$/u.test(url.slice(0, boundary)) &&
+        (!/[?#]/.test(url) || /^(?:点击|打开|请|查看|快来|复制此链接|$)/u.test(url.slice(boundary + 1)))))
+  ) {
+    url = url.slice(0, boundary)
+  }
+  if (start > 0 || url !== text) {
+    url = url.replace(/[】》]+$/u, '')
+    if (!url.includes('（')) url = url.replace(/）+$/u, '')
+    if (!url.includes('(')) url = url.replace(/\)+$/u, '')
+  }
+  if (/^https?:\/\/(?:v\.douyin\.com\/|(?:[\w-]+\.)*(?:ies)?douyin\.com\/(?:share\/)?video\/)/i.test(url)) {
+    url = url.split('复制此链接')[0]
   }
   return { url }
+}
+
+export function extract(value: string) {
+  return candidate(value).url
+}
+
+export function linkInput(value: string): { url: string; share?: string; error?: string } {
+  const input = candidate(value)
+  const { url } = input
+  if (input.error || url === value.trim() || !/复制打开抖音|看看【/.test(value)) return input
+  try {
+    if (/(^|\.)(?:ies)?douyin\.com$/i.test(new URL(url).hostname)) return { url, share: value }
+  } catch {
+    // The Rust validator reports malformed input on submission.
+  }
+  return input
+}
+
+type EditFields = Pick<Bookmark, 'title' | 'category' | 'note'> & {
+  caption?: string
+  tags: string
+}
+
+// Compare to the values the user actually saw, not a more recent library refresh.
+export function changedEdits(before: EditFields, after: EditFields) {
+  const patch: Partial<Omit<EditFields, 'tags'> & { tags: string[] }> = {}
+  for (const key of ['title', 'category', 'note', 'caption'] as const) {
+    if (after[key] !== undefined && before[key] !== after[key]) patch[key] = after[key]
+  }
+  if (before.tags !== after.tags) {
+    patch.tags = after.tags
+      .split(/[,，、\n]/u)
+      .map((t) => t.trim())
+      .filter(Boolean)
+  }
+  return patch
 }
 
 export type Provider = {
@@ -116,6 +185,7 @@ export type Provider = {
   auth: 'api_key' | 'bearer'
   mode: 'web_fetch' | 'text'
   prompt: string
+  fallback?: boolean
 }
 export const defaultProvider: Provider = {
   name: '',
@@ -124,6 +194,7 @@ export const defaultProvider: Provider = {
   model: 'claude-opus-5-5',
   auth: 'api_key',
   mode: 'web_fetch',
+  fallback: false,
   prompt: '',
 }
 export type Profile = Provider & {
@@ -148,8 +219,7 @@ export function splitEndpoint(base: string, path: string) {
 
 export function endpoint(provider: Pick<Provider, 'base_url' | 'path'>) {
   const { base_url, path } = splitEndpoint(provider.base_url, provider.path)
-  if (!/^https?:\/\//i.test(base_url) || !/^\/[^/]/.test(path) || /[?#@\s]/.test(base_url + path))
-    return ''
+  if (!/^https?:\/\//i.test(base_url) || !/^\/[^/]/.test(path) || /[?#@\s]/.test(base_url + path)) return ''
   const suffix = base_url.endsWith('/v1') && path.startsWith('/v1/') ? path.slice(3) : path
   return base_url + suffix
 }

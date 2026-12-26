@@ -1,12 +1,152 @@
 use hamster_extract::Metadata;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::File;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
+use tokio::sync::watch;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-pub struct Library(Mutex<Connection>);
+pub struct Library {
+    state: Mutex<State>,
+    // The lock must outlive the connection. A process crash releases it automatically.
+    _lock: Option<File>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Work {
+    Page,
+    Cover,
+    Summary,
+}
+
+struct Active {
+    _cancel: watch::Sender<()>,
+    automatic: bool,
+}
+
+// Dropping a sender cancels queued and in-flight requests. The receiver also acts as
+// a generation check inside the DB lock, so a late response cannot finish a newer job.
+pub struct Task {
+    pub id: i64,
+    kind: Work,
+    stop: watch::Receiver<()>,
+}
+
+impl Task {
+    pub fn cancelled(&self) -> bool {
+        self.stop.has_changed().is_err()
+    }
+
+    pub async fn run<T>(&self, future: impl Future<Output = T>) -> Option<T> {
+        let mut stop = self.stop.clone();
+        tokio::select! {
+            biased;
+            _ = stop.changed() => None,
+            value = future => Some(value),
+        }
+    }
+}
+
+struct State {
+    db: Connection,
+    jobs: HashMap<(i64, Work), Active>,
+    // Keep write failures visible and retryable even if SQLite cannot write a status.
+    failures: HashMap<(i64, Work), String>,
+    covers: HashMap<i64, u64>,
+}
+
+impl std::ops::Deref for State {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.db
+    }
+}
+
+impl State {
+    fn cancel(&mut self, mut predicate: impl FnMut(&(i64, Work), &Active) -> bool) -> Vec<i64> {
+        let mut ids = Vec::new();
+        let mut summaries = Vec::new();
+        // Drop every sender before doing any potentially slow disk writes.
+        self.jobs.retain(|key, work| {
+            if !predicate(key, work) {
+                return true;
+            }
+            ids.push(key.0);
+            if key.1 == Work::Summary {
+                summaries.push(key.0);
+            }
+            false
+        });
+        if !summaries.is_empty() {
+            let saved = json(&summaries).and_then(|values| {
+                self.db
+                    .execute(
+                        "UPDATE summaries SET running=0,error='总结已取消'
+                 WHERE link_id IN (SELECT value FROM json_each(?))",
+                        [values],
+                    )
+                    .map_err(db_error)
+            });
+            if let Err(error) = saved {
+                for id in summaries {
+                    self.failures.insert((id, Work::Summary), error.clone());
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    fn online(&self) -> Result<bool> {
+        self.query_row("SELECT online FROM preferences WHERE id=1", [], |r| {
+            r.get(0)
+        })
+        .map_err(db_error)
+    }
+
+    fn start(&mut self, id: i64, kind: Work, automatic: bool) -> Task {
+        let (send, stop) = watch::channel(());
+        self.failures.remove(&(id, kind));
+        self.jobs.insert(
+            (id, kind),
+            Active {
+                _cancel: send,
+                automatic,
+            },
+        );
+        Task { id, kind, stop }
+    }
+
+    fn overlay(&self, mut b: Bookmark) -> Bookmark {
+        if self.jobs.contains_key(&(b.id, Work::Page)) {
+            b.status = "pending".into();
+        } else if b.status == "pending" {
+            b.status = "local".into();
+        }
+        b.summarizing = self.jobs.contains_key(&(b.id, Work::Summary));
+        b.cover_version = self.covers.get(&b.id).copied().unwrap_or_default();
+        b.sync_error = [Work::Page, Work::Summary, Work::Cover]
+            .iter()
+            .find_map(|k| self.failures.get(&(b.id, *k)))
+            .cloned();
+        b
+    }
+
+    fn complete<T>(&mut self, task: &Task, result: Result<T>) -> Result<T> {
+        let key = (task.id, task.kind);
+        self.jobs.remove(&key);
+        if let Err(error) = &result {
+            eprintln!("收藏 {} 后台写入失败: {error}", task.id);
+            self.failures.insert(key, error.clone());
+        }
+        result
+    }
+}
+pub const ALREADY_OPEN: &str = "赛博仓鼠已经在运行";
 const CUSTOM_CAPTION: i32 = 8;
 const CUSTOM_COVER: i32 = 16;
 
@@ -20,6 +160,8 @@ pub struct Bookmark {
     pub status: String,
     pub note: String,
     pub has_cover: bool,
+    pub cover_version: u64,
+    pub sync_error: Option<String>,
     pub custom_cover: bool,
     pub custom_caption: bool,
     pub summary: Option<String>,
@@ -28,12 +170,12 @@ pub struct Bookmark {
     pub summary_error: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Edits {
-    pub title: String,
-    pub category: String,
-    pub tags: Vec<String>,
-    pub note: String,
+    pub title: Option<String>,
+    pub category: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub note: Option<String>,
     pub caption: Option<String>,
 }
 
@@ -47,6 +189,8 @@ pub struct Preferences {
 pub struct Added {
     pub item: Bookmark,
     pub created: bool,
+    #[serde(skip)]
+    pub page: Option<Task>,
 }
 
 fn db_error(err: rusqlite::Error) -> String {
@@ -72,6 +216,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
     })?;
     // Older bookmarks predate the optional video field.
     if data.video.is_none()
+        && !data.confirmed_page
         && matches!(
             data.site.as_str(),
             "抖音" | "YouTube" | "哔哩哔哩" | "TikTok"
@@ -90,6 +235,8 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
         status: row.get(4)?,
         note: row.get(5)?,
         has_cover: row.get(6)?,
+        cover_version: 0,
+        sync_error: None,
         custom_cover: edited & CUSTOM_COVER != 0,
         custom_caption: edited & CUSTOM_CAPTION != 0,
         summary: row.get(7)?,
@@ -112,7 +259,25 @@ fn find(db: &Connection, id: i64) -> Result<Bookmark> {
 
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
+        let lock = if path == Path::new(":memory:") {
+            None
+        } else {
+            let lock = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path.with_extension("lock"))
+                .map_err(|e| format!("无法打开收藏库锁文件。{e}"))?;
+            match lock.try_lock() {
+                Ok(()) => Some(lock),
+                Err(std::fs::TryLockError::WouldBlock) => return Err(ALREADY_OPEN.into()),
+                Err(e) => return Err(format!("无法锁定收藏库。{e}")),
+            }
+        };
         let db = Connection::open(path).map_err(db_error)?;
+        db.busy_timeout(std::time::Duration::from_millis(800))
+            .map_err(db_error)?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA foreign_keys=ON;
@@ -136,11 +301,19 @@ impl Library {
              UPDATE links SET status='local' WHERE status='pending';",
         )
         .map_err(db_error)?;
-        Ok(Self(Mutex::new(db)))
+        Ok(Self {
+            state: Mutex::new(State {
+                db,
+                jobs: HashMap::new(),
+                failures: HashMap::new(),
+                covers: HashMap::new(),
+            }),
+            _lock: lock,
+        })
     }
 
-    fn db(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.0
+    fn db(&self) -> Result<MutexGuard<'_, State>> {
+        self.state
             .lock()
             .map_err(|_| "收藏库暂时不可用，请重新启动应用".into())
     }
@@ -160,14 +333,23 @@ impl Library {
             .map_err(db_error)
     }
 
-    pub fn configure(&self, p: Preferences) -> Result<()> {
-        self.db()?
-            .execute(
-                "UPDATE preferences SET monitor=?,online=? WHERE id=1",
-                params![p.monitor, p.online],
-            )
-            .map_err(db_error)?;
-        Ok(())
+    pub fn configure(&self, p: Preferences) -> Result<Vec<i64>> {
+        let mut db = self.db()?;
+        db.execute(
+            "UPDATE preferences SET monitor=?,online=? WHERE id=1",
+            params![p.monitor, p.online],
+        )
+        .map_err(db_error)?;
+        if !p.online {
+            return Ok(db.cancel(|_, _| true));
+        }
+        Ok(vec![])
+    }
+
+    pub fn cancel_ai(&self, automatic_only: bool) -> Result<Vec<i64>> {
+        Ok(self.db()?.cancel(|(_, kind), work| {
+            *kind == Work::Summary && (!automatic_only || work.automatic)
+        }))
     }
 
     pub fn list(&self) -> Result<Vec<Bookmark>> {
@@ -176,7 +358,7 @@ impl Library {
             .prepare(&format!("{SELECT} ORDER BY id DESC"))
             .map_err(db_error)?;
         query
-            .query_map([], decode)
+            .query_map([], |row| decode(row).map(|item| db.overlay(item)))
             .map_err(db_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_error)
@@ -201,12 +383,27 @@ impl Library {
 
     pub fn get(&self, id: i64) -> Result<Bookmark> {
         let db = self.db()?;
-        find(&db, id)
+        find(&db, id).map(|b| db.overlay(b))
     }
 
-    pub fn add(&self, data: Metadata, online: bool) -> Result<Added> {
+    pub fn changes(&self, ids: Vec<i64>) -> Result<Vec<Bookmark>> {
         let db = self.db()?;
-        let status = if online { "pending" } else { "local" };
+        let mut query = db
+            .prepare_cached(&format!("{SELECT} WHERE id=?"))
+            .map_err(db_error)?;
+        let mut updates = Vec::new();
+        for id in ids {
+            if let Some(b) = query.query_row([id], decode).optional().map_err(db_error)? {
+                updates.push(db.overlay(b));
+            }
+        }
+        Ok(updates)
+    }
+
+    pub fn add(&self, data: Metadata, request_page: bool) -> Result<Added> {
+        let mut db = self.db()?;
+        let online = request_page && db.online()?;
+        let status = "local";
         let created = db
             .execute(
                 "INSERT INTO links(url,meta,status) VALUES(?,?,?) ON CONFLICT(url) DO NOTHING",
@@ -227,8 +424,10 @@ impl Library {
                     r.get(0)
                 })
                 .map_err(db_error)?;
+            let mut caption_changed = false;
             saved.author = saved.author.take().or(share.author);
             if saved.caption.is_none() && share.caption.is_some() && !item.custom_caption {
+                caption_changed = true;
                 saved.caption = share.caption;
                 saved.from_share = true;
                 if edited & 1 == 0 {
@@ -238,77 +437,164 @@ impl Library {
             if edited & 4 == 0 {
                 merge_tags(&mut item.data.tags, data.tags);
             }
-            db.execute(
+            // A saved error for a missing caption no longer applies. Preserve
+            // a new automatic job waiting for its first page result.
+            let reset = caption_changed
+                && !db.jobs.get(&(item.id, Work::Summary)).is_some_and(|job| {
+                    job.automatic && db.jobs.contains_key(&(item.id, Work::Page))
+                });
+            let tx = db.db.transaction().map_err(db_error)?;
+            tx.execute(
                 "UPDATE links SET meta=? WHERE id=?",
                 params![json(&item.data)?, item.id],
             )
             .map_err(db_error)?;
+            if reset {
+                tx.execute("DELETE FROM summaries WHERE link_id=?", [item.id])
+                    .map_err(db_error)?;
+            }
+            tx.commit().map_err(db_error)?;
+            if reset {
+                db.jobs.remove(&(item.id, Work::Summary));
+                db.failures.remove(&(item.id, Work::Summary));
+                item.summary = None;
+                item.summary_model = None;
+                item.summary_error = None;
+            }
         }
-        Ok(Added { item, created })
+        let page = (created && online).then(|| db.start(item.id, Work::Page, false));
+        Ok(Added {
+            item: db.overlay(item),
+            created,
+            page,
+        })
     }
 
-    pub fn retry(&self, id: i64) -> Result<String> {
-        let db = self.db()?;
+    pub fn retry(&self, id: i64) -> Result<(String, Task)> {
+        let mut db = self.db()?;
+        if !db.online()? {
+            return Err("请先在设置中打开联网解析".into());
+        }
         let item = find(&db, id)?;
-        if item.status == "pending" {
+        if db.jobs.contains_key(&(id, Work::Page)) {
             return Err("正在解析该链接".into());
         }
-        db.execute("UPDATE links SET status='pending' WHERE id=?", [id])
-            .map_err(db_error)?;
-        Ok(item.data.url)
+        db.jobs.remove(&(id, Work::Cover));
+        db.failures.remove(&(id, Work::Cover));
+        Ok((item.data.url, db.start(id, Work::Page, false)))
     }
 
-    pub fn begin_summary(&self, id: i64) -> Result<()> {
-        let db = self.db()?;
+    pub fn begin_summary(&self, id: i64, page: Option<&Task>) -> Result<Task> {
+        let mut db = self.db()?;
+        let automatic = page.is_some();
+        if !db.online()?
+            || page.is_some_and(|t| t.id != id || t.kind != Work::Page || t.cancelled())
+        {
+            return Err("联网已关闭或任务已取消".into());
+        }
         find(&db, id)?;
-        let changes = db
-            .execute(
-                "INSERT INTO summaries(link_id,running) VALUES(?,1)
-             ON CONFLICT(link_id) DO UPDATE SET running=1,error=NULL WHERE running=0",
-                [id],
-            )
-            .map_err(db_error)?;
-        if changes == 0 {
+        if db.jobs.contains_key(&(id, Work::Summary)) {
             return Err("正在生成总结，请稍候".into());
         }
-        Ok(())
+        if !automatic && db.jobs.contains_key(&(id, Work::Page)) {
+            return Err("请等待网页解析完成".into());
+        }
+        if let Err(error) = db.execute(
+            "INSERT INTO summaries(link_id,running) VALUES(?,1)
+             ON CONFLICT(link_id) DO UPDATE SET running=1,error=NULL",
+            [id],
+        ) {
+            let reason = db_error(error);
+            db.failures.insert((id, Work::Summary), reason.clone());
+            return Err(reason);
+        }
+        Ok(db.start(id, Work::Summary, automatic))
     }
 
-    // Never replace a good summary on retry failure or resurrect a deleted bookmark.
-    pub fn finish_summary(&self, id: i64, model: &str, result: Result<String>) -> Result<()> {
-        let db = self.db()?;
-        match result {
+    // Only a live task may commit. A failed retry keeps the previous good summary.
+    pub fn finish_summary(&self, task: &Task, model: &str, result: Result<String>) -> Result<()> {
+        let mut db = self.db()?;
+        if task.cancelled() {
+            return Ok(());
+        }
+        let written = match result {
             Ok(summary) => db.execute(
                 "UPDATE summaries SET running=0,summary=?,model=?,error=NULL WHERE link_id=?",
-                params![summary, model, id],
+                params![summary, model, task.id],
             ),
             Err(error) => db.execute(
                 "UPDATE summaries SET running=0,error=? WHERE link_id=?",
-                params![error, id],
+                params![error, task.id],
             ),
         }
-        .map_err(db_error)?;
-        Ok(())
+        .map(|_| ())
+        .map_err(db_error);
+        db.complete(task, written)
     }
 
-    pub fn finish(&self, id: i64, remote: Option<Metadata>) -> Result<()> {
-        let db = self.db()?;
-        let current = find(&db, id)?.data;
+    pub fn finish(
+        &self,
+        task: &Task,
+        remote: Option<Metadata>,
+        first: bool,
+    ) -> Result<Option<(String, Task)>> {
+        let mut db = self.db()?;
+        if task.cancelled() {
+            return Err("解析已取消".into());
+        }
+        let id = task.id;
+        let initial_auto = first
+            && db
+                .jobs
+                .get(&(id, Work::Summary))
+                .is_some_and(|job| job.automatic);
+        let written = Self::merge(&mut db.db, id, remote, initial_auto);
+        let (changed, cover) = db.complete(task, written)?;
+        if changed {
+            db.jobs.remove(&(id, Work::Summary));
+            db.failures.remove(&(id, Work::Summary));
+        }
+        Ok(cover.map(|url| (url, db.start(id, Work::Cover, false))))
+    }
+
+    fn merge(
+        conn: &mut Connection,
+        id: i64,
+        remote: Option<Metadata>,
+        initial_auto: bool,
+    ) -> Result<(bool, Option<String>)> {
+        let db = conn.transaction().map_err(db_error)?;
+        let saved = find(&db, id)?;
+        let current = saved.data;
+        let previous = current.video.as_ref().map(|v| v.caption.as_deref());
+        let mut changed = false;
         // A short link can land on a generic home page, login screen or app ad.
-        let remote = remote.filter(|m| current.video.is_none() || m.video.is_some());
+        let remote = remote.filter(|m| {
+            current.video.is_none()
+                || m.video.is_some()
+                || (m.confirmed_page
+                    && hamster_extract::is_ambiguous_short_link(&current.url)
+                    && current.video.as_ref().is_some_and(|v| v.caption.is_none())
+                    && !saved.custom_cover
+                    && !saved.custom_caption)
+        });
+        let cover = remote
+            .as_ref()
+            .filter(|_| !saved.custom_cover)
+            .and_then(|m| m.image.clone());
         if let Some(mut meta) = remote {
             let edited: i32 = db
                 .query_row("SELECT edited FROM links WHERE id=?", [id], |r| r.get(0))
                 .map_err(db_error)?;
-            if let (Some(saved), Some(page)) = (current.video, meta.video.as_mut()) {
+            if let (Some(saved), Some(page)) = (current.video.as_ref(), meta.video.as_mut()) {
                 let keep = edited & CUSTOM_CAPTION != 0
                     || (saved.caption.is_some() && (saved.from_share || page.caption.is_none()));
                 if keep {
-                    page.caption = saved.caption;
+                    page.caption.clone_from(&saved.caption);
                     page.from_share = saved.from_share;
                     meta.title.clone_from(&current.title);
                 }
-                page.author = page.author.take().or(saved.author);
+                page.author = page.author.take().or_else(|| saved.author.clone());
                 let mut tags = current.tags.clone();
                 merge_tags(&mut tags, meta.tags);
                 meta.tags = tags;
@@ -325,6 +611,12 @@ impl Library {
             if edited & 4 != 0 {
                 meta.tags = current.tags;
             }
+            // A new bookmark's automatic job has not read its input yet.
+            if !initial_auto && previous != meta.video.as_ref().map(|v| v.caption.as_deref()) {
+                db.execute("DELETE FROM summaries WHERE link_id=?", [id])
+                    .map_err(db_error)?;
+                changed = true;
+            }
             db.execute(
                 "UPDATE links SET meta=?, status='ready' WHERE id=?",
                 params![json(&meta)?, id],
@@ -334,51 +626,65 @@ impl Library {
             db.execute("UPDATE links SET status='unavailable' WHERE id=?", [id])
                 .map_err(db_error)?;
         }
-        Ok(())
+        db.commit().map_err(db_error)?;
+        Ok((changed, cover))
     }
 
     pub fn edit(&self, id: i64, edits: Edits) -> Result<()> {
         let mut db = self.db()?;
-        let tx = db.transaction().map_err(db_error)?;
+        let tx = db.db.transaction().map_err(db_error)?;
         let item = find(&tx, id)?;
         let mut meta = item.data;
-        let title = edits.title.trim();
-        let category = edits.category.trim();
-        if title.is_empty() || title.chars().count() > 500 {
-            return Err("请填写 1 到 500 个字的标题".into());
+        let mut mask = 0;
+        if let Some(title) = edits.title {
+            let title = title.trim();
+            if title.is_empty() || title.chars().count() > 500 {
+                return Err("请填写 1 到 500 个字的标题".into());
+            }
+            if title != meta.title {
+                meta.title = title.into();
+                mask |= 1;
+            }
         }
-        if category.is_empty() || category.chars().count() > 32 {
-            return Err("请填写 1 到 32 个字的分类".into());
+        if let Some(category) = edits.category {
+            let category = category.trim();
+            if category.is_empty() || category.chars().count() > 32 {
+                return Err("请填写 1 到 32 个字的分类".into());
+            }
+            if category != meta.category {
+                meta.category = category.into();
+                mask |= 2;
+            }
         }
-        if edits.note.chars().count() > 5000 {
+        let note = edits.note.unwrap_or(item.note);
+        if note.chars().count() > 5000 {
             return Err("笔记最多 5000 字".into());
         }
-        let mut tags = Vec::new();
-        for raw in &edits.tags {
-            let tag = raw.trim().trim_start_matches('#').trim().to_string();
-            if tag.chars().count() > 64 {
-                return Err("每个标签最多 64 个字".into());
+        if let Some(input) = edits.tags {
+            let mut tags = Vec::new();
+            for raw in &input {
+                let tag = raw.trim().trim_start_matches('#').trim().to_string();
+                if tag.chars().count() > 64 {
+                    return Err("每个标签最多 64 个字".into());
+                }
+                if !tag.is_empty() && !tags.contains(&tag) {
+                    tags.push(tag);
+                }
             }
-            if !tag.is_empty() && !tags.contains(&tag) {
-                tags.push(tag);
+            if tags.len() > 24 {
+                return Err("每条收藏最多 24 个标签".into());
+            }
+            if tags != meta.tags {
+                meta.tags = tags;
+                mask |= 4;
             }
         }
-        if tags.len() > 24 {
-            return Err("每条收藏最多 24 个标签".into());
-        }
-        let mut mask = i32::from(meta.title != title)
-            | (i32::from(meta.category != category) << 1)
-            | (i32::from(meta.tags != tags) << 2);
-        meta.title = title.to_string();
         if let (Some(video), Some(input)) = (meta.video.as_mut(), edits.caption) {
             let caption = input.trim();
             if caption.chars().count() > 2000 {
                 return Err("视频文案最多 2000 字".into());
             }
             if video.caption.as_deref().unwrap_or("") != caption {
-                if item.summarizing {
-                    return Err("正在总结，完成后即可修改文案".into());
-                }
                 if video.caption.is_none()
                     && !caption.is_empty()
                     && meta.title == format!("{}视频", meta.site)
@@ -393,14 +699,17 @@ impl Library {
                     .map_err(db_error)?;
             }
         }
-        meta.category = category.to_string();
-        meta.tags = tags;
         tx.execute(
             "UPDATE links SET meta=?,note=?,edited=(edited|?) WHERE id=?",
-            params![json(&meta)?, edits.note.trim(), mask, id],
+            params![json(&meta)?, note.trim(), mask, id],
         )
         .map_err(db_error)?;
-        tx.commit().map_err(db_error)
+        tx.commit().map_err(db_error)?;
+        if mask & CUSTOM_CAPTION != 0 {
+            db.jobs.remove(&(id, Work::Summary));
+            db.failures.remove(&(id, Work::Summary));
+        }
+        Ok(())
     }
 
     pub fn set_star(&self, id: i64, starred: bool) -> Result<()> {
@@ -414,29 +723,49 @@ impl Library {
     }
 
     pub fn remove(&self, id: i64) -> Result<()> {
-        self.db()?
-            .execute("DELETE FROM links WHERE id=?", [id])
+        let mut db = self.db()?;
+        db.execute("DELETE FROM links WHERE id=?", [id])
             .map_err(db_error)?;
+        db.jobs.retain(|(link, _), _| *link != id);
+        db.failures.retain(|(link, _), _| *link != id);
+        db.covers.remove(&id);
         Ok(())
     }
 
-    pub fn set_cover(&self, id: i64, url: &str, bytes: Vec<u8>) -> Result<()> {
-        let db = self.db()?;
-        let current = find(&db, id)?;
-        if !current.custom_cover && current.data.image.as_deref() == Some(url) {
-            db.execute("UPDATE links SET cover=? WHERE id=?", params![bytes, id])
-                .map_err(db_error)?;
+    pub fn set_cover(&self, task: &Task, bytes: Option<Vec<u8>>) -> Result<()> {
+        let mut db = self.db()?;
+        if task.cancelled() {
+            return Ok(());
+        }
+        let id = task.id;
+        let written = if let Some(bytes) = bytes {
+            db.execute(
+                "UPDATE links SET cover=? WHERE id=? AND (edited & ?)=0",
+                params![bytes, id, CUSTOM_COVER],
+            )
+            .map_err(db_error)
+        } else {
+            Ok(0)
+        };
+        if db.complete(task, written)? > 0 {
+            *db.covers.entry(id).or_default() += 1;
         }
         Ok(())
     }
 
     pub fn attach_cover(&self, id: i64, bytes: Vec<u8>) -> Result<()> {
-        self.db()?
-            .execute(
-                "UPDATE links SET cover=?,edited=(edited|?) WHERE id=?",
-                params![bytes, CUSTOM_COVER, id],
-            )
-            .map_err(db_error)?;
+        let mut db = self.db()?;
+        if find(&db, id)?.data.video.is_none() {
+            return Err("请在视频收藏详情中选择封面".into());
+        }
+        db.execute(
+            "UPDATE links SET cover=?,edited=(edited|?) WHERE id=?",
+            params![bytes, CUSTOM_COVER, id],
+        )
+        .map_err(db_error)?;
+        db.jobs.remove(&(id, Work::Cover));
+        db.failures.remove(&(id, Work::Cover));
+        *db.covers.entry(id).or_default() += 1;
         Ok(())
     }
 
@@ -457,14 +786,21 @@ mod tests {
         let db = Library::open(Path::new(":memory:")).unwrap();
         let url = "https://v.douyin.com/iAbcd12/";
         let original = hamster_extract::identify(url).unwrap();
-        let id = db.add(original.clone(), true).unwrap().item.id;
-        db.finish(id, None).unwrap();
+        let added = db.add(original.clone(), true).unwrap();
+        let id = added.item.id;
+        db.finish(&added.page.unwrap(), None, false).unwrap();
         let share = hamster_extract::identify_share(&format!(
             "6.32 复制打开抖音，看看【小张的作品】如何用电饭煲做蛋糕 #甜点 {url} 03/23 abc:/"
         ))
         .unwrap();
         assert!(!db.already_saved(&share).unwrap());
+        let missing = db.begin_summary(id, None).unwrap();
+        db.finish_summary(&missing, "model", Err("缺少文案".into()))
+            .unwrap();
         let duplicate = db.add(share.clone(), true).unwrap();
+        assert!(
+            duplicate.item.summary_error.is_none() && db.get(id).unwrap().summary_error.is_none()
+        );
         assert!(db.already_saved(&share).unwrap());
         assert!(!duplicate.created);
         assert_eq!(duplicate.item.id, id);
@@ -475,38 +811,48 @@ mod tests {
         );
         assert!(duplicate.item.data.tags.iter().any(|t| t == "甜点"));
         db.finish(
-            id,
+            &db.retry(id).unwrap().1,
             Some(hamster_extract::identify("https://www.douyin.com/").unwrap()),
+            false,
         )
         .unwrap();
         assert_eq!(db.get(id).unwrap().status, "unavailable");
-        db.retry(id).unwrap();
+        let (_, task) = db.retry(id).unwrap();
         let mut page = original;
         page.image = Some("https://img.example/cover.jpg".to_string());
-        db.finish(id, Some(page.clone())).unwrap();
-        db.set_cover(id, "https://img.example/cover.jpg", vec![1, 2, 3])
+        let (_, cover) = db
+            .finish(&task, Some(page.clone()), false)
+            .unwrap()
             .unwrap();
+        db.set_cover(&cover, Some(vec![1, 2, 3])).unwrap();
         assert!(db.get(id).unwrap().has_cover);
         assert_eq!(db.get(id).unwrap().data.title, "如何用电饭煲做蛋糕");
         db.attach_cover(id, vec![9]).unwrap();
-        db.begin_summary(id).unwrap();
-        db.finish_summary(id, "model", Ok("蛋糕做法".into()))
+        let summary = db.begin_summary(id, None).unwrap();
+        db.finish_summary(&summary, "model", Ok("蛋糕做法".into()))
             .unwrap();
+        let stale = db.begin_summary(id, None).unwrap();
         db.edit(
             id,
             Edits {
-                title: "自制蛋糕".into(),
-                category: "美食".into(),
-                tags: vec!["烘焙".into()],
-                note: "周末试试".into(),
+                title: Some("自制蛋糕".into()),
+                category: Some("美食".into()),
+                tags: Some(vec!["烘焙".into()]),
+                note: Some("周末试试".into()),
                 caption: Some("六寸蛋糕配方".into()),
             },
         )
         .unwrap();
-        db.add(share, false).unwrap();
-        db.finish(id, Some(page)).unwrap();
-        db.set_cover(id, "https://img.example/cover.jpg", vec![3])
+        assert!(stale.cancelled());
+        db.finish_summary(&stale, "model", Ok("旧文案".into()))
             .unwrap();
+        db.add(share, false).unwrap();
+        assert!(
+            db.finish(&db.retry(id).unwrap().1, Some(page), false)
+                .unwrap()
+                .is_none()
+        );
+        db.set_cover(&cover, Some(vec![3])).unwrap();
         let item = db.get(id).unwrap();
         assert!(item.custom_caption && item.custom_cover && item.summary.is_none());
         assert_eq!(item.data.title, "自制蛋糕");
@@ -527,21 +873,22 @@ mod tests {
             .unwrap()
             .item
             .id;
-        db.begin_summary(id).unwrap();
-        assert!(db.begin_summary(id).is_err());
+        let summary = db.begin_summary(id, None).unwrap();
+        assert!(db.begin_summary(id, None).is_err());
         assert!(db.list().unwrap()[0].summarizing);
-        db.finish_summary(id, "claude-opus-5-5", Ok("百科全书首页。".into()))
+        db.finish_summary(&summary, "claude-opus-5-5", Ok("百科全书首页。".into()))
             .unwrap();
-        db.begin_summary(id).unwrap();
-        db.finish_summary(id, "other", Err("超时".into())).unwrap();
+        let summary = db.begin_summary(id, None).unwrap();
+        db.finish_summary(&summary, "other", Err("超时".into()))
+            .unwrap();
         let entry = db.get(id).unwrap();
         assert_eq!(entry.summary.as_deref(), Some("百科全书首页。"));
         assert_eq!(entry.summary_model.as_deref(), Some("claude-opus-5-5"));
         assert!(!entry.summarizing);
         assert_eq!(entry.summary_error.as_deref(), Some("超时"));
-        db.begin_summary(id).unwrap();
+        let summary = db.begin_summary(id, None).unwrap();
         db.remove(id).unwrap();
-        db.finish_summary(id, "other", Ok("已经删掉".into()))
+        db.finish_summary(&summary, "other", Ok("已经删掉".into()))
             .unwrap();
         assert_eq!(
             db.db()
@@ -560,7 +907,9 @@ mod tests {
         let item = db.add(data.clone(), true).unwrap();
         assert!(item.created);
         let id = item.item.id;
-        db.begin_summary(id).unwrap();
+        let summary = db.begin_summary(id, item.page.as_ref()).unwrap();
+        assert!(matches!(Library::open(&path),Err(e) if e==ALREADY_OPEN));
+        assert!(!summary.cancelled() && db.get(id).unwrap().summarizing);
         db.set_star(id, true).unwrap();
         let again = db.add(data.clone(), false).unwrap();
         assert!(!again.created && again.item.starred);
@@ -583,25 +932,169 @@ mod tests {
         db.remove(id).unwrap();
         let replacement = db.add(data.clone(), false).unwrap().item;
         assert_ne!(id, replacement.id);
-        assert!(db.finish(id, Some(data)).is_err());
+        assert!(db.finish(&item.page.unwrap(), Some(data), false).is_err());
         assert_eq!(db.get(replacement.id).unwrap().status, "local");
         drop(db);
+        std::fs::remove_file(path.with_extension("lock")).unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn edit_snapshot_does_not_revert_later_page_or_summary() {
+        let db = Library::open(Path::new(":memory:")).unwrap();
+        let mut data = hamster_extract::identify("https://v.douyin.com/abc/").unwrap();
+        let added = db.add(data.clone(), true).unwrap();
+        let id = added.item.id;
+        let patch: Edits = serde_json::from_value(serde_json::json!({"note":"只改笔记"})).unwrap();
+        let auto = db.begin_summary(id, added.page.as_ref()).unwrap();
+        data.title = "电饭煲蛋糕".into();
+        data.tags.push("甜点".into());
+        data.video.as_mut().unwrap().caption = Some(data.title.clone());
+        db.finish(&added.page.unwrap(), Some(data.clone()), true)
+            .unwrap();
+        db.finish_summary(&auto, "model", Ok("蛋糕做法".into()))
+            .unwrap();
+        db.edit(id, patch).unwrap();
+        let item = db.get(id).unwrap();
+        assert_eq!(item.note, "只改笔记");
+        assert_eq!(item.data.title, "电饭煲蛋糕");
+        assert_eq!(item.data.tags, data.tags);
+        assert!(!item.custom_caption);
+        assert_eq!(item.summary.as_deref(), Some("蛋糕做法"));
+        let old = db.begin_summary(id, None).unwrap();
+        data.video.as_mut().unwrap().caption = Some("面包".into());
+        db.finish(&db.retry(id).unwrap().1, Some(data), false)
+            .unwrap();
+        assert!(old.cancelled());
+        let new = db.begin_summary(id, None).unwrap();
+        db.finish_summary(&old, "model", Ok("旧内容".into()))
+            .unwrap();
+        let current = db.get(id).unwrap();
+        assert!(current.summary.is_none() && current.summarizing);
+        db.finish_summary(&new, "model", Ok("新内容".into()))
+            .unwrap();
+        assert_eq!(db.get(id).unwrap().summary.as_deref(), Some("新内容"));
+    }
+
+    #[tokio::test]
+    async fn cancellation_drops_active_and_queued_work_and_blocks_late_writes() {
+        let db = Library::open(Path::new(":memory:")).unwrap();
+        let added = db
+            .add(hamster_extract::identify(URL).unwrap(), true)
+            .unwrap();
+        let id = added.item.id;
+        let task = db.begin_summary(id, added.page.as_ref()).unwrap();
+        db.finish(&added.page.unwrap(), None, true).unwrap();
+        let (ran, _) = tokio::join!(task.run(std::future::pending::<()>()), async {
+            tokio::task::yield_now().await;
+            assert_eq!(db.cancel_ai(true).unwrap(), vec![id]);
+        });
+        assert!(ran.is_none());
+        assert!(
+            task.run(async { panic!("cancelled work started") })
+                .await
+                .is_none()
+        );
+        let manual = db.begin_summary(id, None).unwrap();
+        assert!(db.cancel_ai(true).unwrap().is_empty());
+        let page = db.retry(id).unwrap().1;
+        db.configure(Preferences {
+            monitor: true,
+            online: false,
+        })
+        .unwrap();
+        assert!(manual.cancelled() && page.cancelled());
+        assert!(db.begin_summary(id, None).is_err());
+        assert!(db.retry(id).is_err());
+        db.configure(Preferences {
+            monitor: true,
+            online: true,
+        })
+        .unwrap();
+        assert!(page.cancelled() && !db.get(id).unwrap().summarizing);
+        let next = db.retry(id).unwrap().1;
+        assert!(db.begin_summary(id, Some(&page)).is_err());
+        assert!(!db.get(id).unwrap().summarizing);
+        db.remove(id).unwrap();
+        assert!(next.cancelled());
+        assert!(page.cancelled());
+        assert!(db.changes(vec![id]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn read_only_database_failure_is_visible_and_retryable_without_restart() {
+        let db = Library::open(Path::new(":memory:")).unwrap();
+        let added = db
+            .add(hamster_extract::identify(URL).unwrap(), true)
+            .unwrap();
+        let id = added.item.id;
+        let summary = db.begin_summary(id, added.page.as_ref()).unwrap();
+        db.db()
+            .unwrap()
+            .execute_batch("PRAGMA query_only=ON")
+            .unwrap();
+        assert!(db.finish(&added.page.unwrap(), None, true).is_err());
+        assert!(
+            db.finish_summary(&summary, "model", Ok("done".into()))
+                .is_err()
+        );
+        let item = db.get(id).unwrap();
+        assert!(item.sync_error.is_some() && !item.summarizing && item.status != "pending");
+        db.db()
+            .unwrap()
+            .execute_batch("PRAGMA query_only=OFF")
+            .unwrap();
+        let (_, task) = db.retry(id).unwrap();
+        db.finish(&task, None, false).unwrap();
+        let summary = db.begin_summary(id, None).unwrap();
+        db.finish_summary(&summary, "model", Ok("done".into()))
+            .unwrap();
+        assert!(db.get(id).unwrap().sync_error.is_none());
+    }
+
+    #[test]
+    fn resolved_article_overrides_tentative_video_and_cover_versions_increase() {
+        let db = Library::open(Path::new(":memory:")).unwrap();
+        let added = db
+            .add(
+                hamster_extract::identify("https://b23.tv/xyz").unwrap(),
+                true,
+            )
+            .unwrap();
+        let id = added.item.id;
+        let mut article =
+            hamster_extract::identify("https://www.bilibili.com/read/cv123/").unwrap();
+        article.image = Some("https://example.com/cover.jpg".into());
+        article.confirmed_page = true;
+        let mut task = added.page.unwrap();
+        for version in 1..=2 {
+            let (_, cover) = db
+                .finish(&task, Some(article.clone()), false)
+                .unwrap()
+                .unwrap();
+            db.set_cover(&cover, Some(vec![version])).unwrap();
+            let item = db.changes(vec![id]).unwrap().remove(0);
+            assert!(item.data.video.is_none());
+            assert_eq!(item.cover_version, version as u64);
+            assert_eq!(db.cover(id).unwrap(), Some(vec![version]));
+            task = db.retry(id).unwrap().1;
+        }
     }
 
     #[test]
     fn slow_metadata_respects_manual_changes() {
         let db = Library::open(Path::new(":memory:")).unwrap();
         let mut data = hamster_extract::identify(URL).unwrap();
-        let id = db.add(data.clone(), true).unwrap().item.id;
+        let added = db.add(data.clone(), true).unwrap();
+        let id = added.item.id;
         assert!(db.retry(id).is_err());
         db.edit(
             id,
             Edits {
-                title: "我的百科".into(),
-                category: data.category.clone(),
-                tags: vec!["#资料".into(), "资料".into()],
-                note: "日常查询".into(),
+                title: Some("我的百科".into()),
+                category: Some(data.category.clone()),
+                tags: Some(vec!["#资料".into(), "资料".into()]),
+                note: Some("日常查询".into()),
                 caption: None,
             },
         )
@@ -609,9 +1102,11 @@ mod tests {
         data.title = "另一个标题".into();
         data.category = "参考".into();
         data.image = Some("https://example.com/image".into());
-        db.finish(id, Some(data)).unwrap();
-        db.set_cover(id, "https://example.com/image", vec![0, 1, 2])
+        let (_, cover) = db
+            .finish(&added.page.unwrap(), Some(data), false)
+            .unwrap()
             .unwrap();
+        db.set_cover(&cover, Some(vec![0, 1, 2])).unwrap();
         let saved = db.get(id).unwrap();
         assert_eq!(saved.data.title, "我的百科");
         assert_eq!(saved.data.tags, ["资料"]);

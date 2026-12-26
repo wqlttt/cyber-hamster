@@ -335,7 +335,9 @@ impl Profiles {
             if let Some(i) = index {
                 let previous = &s.profiles[i].provider;
                 if s.active.as_ref() == Some(&id)
-                    && (validate(previous)? != endpoint || previous.mode != provider.mode)
+                    && (validate(previous)? != endpoint
+                        || previous.mode != provider.mode
+                        || previous.fallback != provider.fallback)
                 {
                     s.automatic = false;
                 }
@@ -443,6 +445,7 @@ mod tests {
             model: "claude-opus-5-5".into(),
             auth: "api_key".into(),
             mode: "text".into(),
+            fallback: false,
             prompt: String::new(),
         };
         (profiles, vault, p)
@@ -525,6 +528,13 @@ mod tests {
                 .automatic
         );
         p.mode = "web_fetch".into();
+        assert!(
+            !db.save(Some(id.clone()), p.clone(), None, true)
+                .unwrap()
+                .automatic
+        );
+        db.set_automatic(true).unwrap();
+        p.fallback = true;
         assert!(
             !db.save(Some(id.clone()), p.clone(), None, true)
                 .unwrap()

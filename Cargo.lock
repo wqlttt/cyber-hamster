@@ -538,6 +538,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1290,6 +1291,7 @@ name = "hamster-extract"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "image",
  "percent-encoding",
  "reqwest 0.12.28",
  "scraper",

@@ -4,3 +4,8 @@ resolver = "3"
 
 [profile.release]
 strip = true
+
+# Proc macros are loaded by the host compiler, including for cross builds.
+# Stripping them on macOS can make rustc reject their metadata.
+[profile.release.build-override]
+strip = "none"

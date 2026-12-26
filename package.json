@@ -5,12 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
-    "build": "tauri build --bundles app",
+    "build": "node scripts/build.mjs",
     "dev:ui": "vite ui --port 1420 --strictPort",
     "build:ui": "tsc --noEmit && vite build ui",
-    "test": "cargo test --workspace --locked && node --experimental-strip-types --test tests/*.test.mjs",
-    "icons": "sh scripts/icons.sh",
-    "postbuild": "mkdir -p dist && ditto target/release/bundle/macos/CyberHamster.app dist/CyberHamster.app && codesign --verify --deep --strict dist/CyberHamster.app"
+    "test": "cargo test --workspace --locked && node --experimental-strip-types --test tests/library.test.mjs",
+    "test:ui": "npm run build:ui && node --test tests/ui.test.mjs",
+    "icons": "node scripts/icons.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.0",
@@ -18,6 +18,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.0",
+    "playwright": "^1.66.1",
     "typescript": "^5.9.3",
     "vite": "^7.3.0"
   }

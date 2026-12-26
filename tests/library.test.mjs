@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  changedEdits,
   extract,
   linkInput,
   visibleItems,
@@ -103,4 +104,35 @@ test('preserve gateway prefixes and singular and plural paths in endpoint previe
 test('searches the separate one-sentence summary', () => {
   const saved = { ...items[0], summary: '查询今日历史事件。' }
   assert.deepEqual(visibleItems([saved], all, '历史事件', 'new'), [saved])
+})
+
+test('refuse adjacent links and distinguish Chinese prose from a URL title or redirect', () => {
+  const url = 'https://example.com/a'
+  assert.equal(linkInput(url + '?id=7，点击查看').url, url + '?id=7')
+  for (const join of ['', ' ', '，', '。', '，还可以看', '；']) {
+    const pair = url + join + 'HTTPS://example.org/other'
+    assert.match(linkInput(pair).error, /多个链接/)
+    assert.equal(extract(pair), pair)
+  }
+  for (const raw of ['分享 ' + url + '，请查看', url + '，点开看看', url + '。', '（' + url + '）'])
+    assert.deepEqual(linkInput(raw), { url })
+  for (const raw of [
+    'https://example.com/wiki/你好，世界',
+    url + '?next=https://other.example/a',
+    url + '?q=中文，英文',
+  ])
+    assert.deepEqual(linkInput(raw), { url: raw })
+})
+
+test('an old edit form sends only changed fields, including explicit clears', () => {
+  const before = { title: '视频', category: '知识学习', tags: '开源，教程', note: '', caption: '' }
+  assert.deepEqual(changedEdits(before, before), {})
+  assert.deepEqual(changedEdits(before, { ...before, note: '我的笔记' }), { note: '我的笔记' })
+  assert.deepEqual(changedEdits({ ...before, caption: '文案' }, { ...before, tags: '' }), {
+    caption: '',
+    tags: [],
+  })
+  assert.deepEqual(changedEdits(before, { ...before, tags: '甲，乙、丙, 丁\n戊' }), {
+    tags: ['甲', '乙', '丙', '丁', '戊'],
+  })
 })

@@ -4,11 +4,25 @@ use crate::{Metadata, VideoInfo, clean, identify, rules};
 /// Accept a standalone URL or one recognizable Douyin video share. Never use
 /// arbitrary clipboard text surrounding a URL as a caption.
 pub fn identify_share(input: &str) -> Result<Metadata, String> {
+    let input = input.trim();
+    // A bare URL in a chat message can be followed immediately by a sentence.
+    // Do not split Chinese path titles, embedded URL parameters or multiple links.
+    if input.matches("://").count() == 1
+        && let Some((url, tail)) = input.split_once(['，', '。', '！', '？', '；', '、'])
+        && url.is_ascii()
+        && (!input.contains(['?', '#'])
+            || tail.is_empty()
+            || ["点击", "打开", "请", "查看", "快来", "复制此链接"]
+                .iter()
+                .any(|s| tail.starts_with(s)))
+        && let Ok(data) = identify(url)
+    {
+        return Ok(data);
+    }
     let error = match identify(input) {
         Ok(data) => return Ok(data),
         Err(error) => error,
     };
-    let input = input.trim();
     if input.len() > 16 * 1024 || input.matches("://").count() != 1 {
         return Err(error);
     }
@@ -25,10 +39,9 @@ pub fn identify_share(input: &str) -> Result<Metadata, String> {
         .split("复制此链接")
         .next()
         .unwrap_or_default()
-        .split_whitespace()
+        .split(|c: char| c.is_whitespace() || "，。！？；、）】》”」".contains(c))
         .next()
-        .unwrap_or_default()
-        .trim_end_matches(['，', '。', '！', '？', '；', '）', '】', '》', '”', '」']);
+        .unwrap_or_default();
     let mut data = identify(url)?;
     if data.site != "抖音" || data.video.is_none() {
         return Err(error);

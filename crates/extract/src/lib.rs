@@ -17,6 +17,9 @@ pub struct Metadata {
     pub category: String,
     pub tags: Vec<String>,
     pub image: Option<String>,
+    /// A resolved article can override a tentative video short link on later reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed_page: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoInfo>,
 }
@@ -29,6 +32,15 @@ mod share;
 
 pub use net::fetch_image;
 pub use share::identify_share;
+
+pub fn is_ambiguous_short_link(input: &str) -> bool {
+    net::parse(input).is_ok_and(|url| {
+        matches!(
+            url.host_str(),
+            Some("b23.tv" | "v.douyin.com" | "vm.tiktok.com" | "vt.tiktok.com")
+        )
+    })
+}
 
 fn clean(text: &str, limit: usize) -> String {
     let mut value = String::new();
@@ -56,7 +68,19 @@ fn clean(text: &str, limit: usize) -> String {
 
 /// Offline detection for clipboard suggestions. Does not contact a website.
 pub fn identify(input: &str) -> Result<Metadata, String> {
-    let url = net::parse(input)?;
+    let url = match input.split_once("复制此链接") {
+        Some((raw, suffix)) if !suffix.contains("://") => {
+            let url = net::parse(raw)?;
+            if matches!(rules::site_rule(&url), Some(("抖音", _, _)))
+                && rules::baseline(&url).video.is_some()
+            {
+                url
+            } else {
+                net::parse(input)?
+            }
+        }
+        _ => net::parse(input)?,
+    };
     let mut metadata = rules::baseline(&url);
     rules::classify(&mut metadata, &[]);
     Ok(metadata)

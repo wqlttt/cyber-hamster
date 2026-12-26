@@ -136,6 +136,18 @@ dialog:has(.ai-pane) {
   font-weight: 400;
   color: var(--sub);
 }
+.ai-pane .fallback-option {
+  display: flex;
+  align-items: center;
+  margin-top: 10px;
+  gap: 6px;
+  color: var(--sub);
+  font-size: 13px;
+  cursor: pointer;
+}
+.fallback-option input {
+  accent-color: var(--accent);
+}
 .ai-pane summary {
   color: var(--sub);
   cursor: pointer;

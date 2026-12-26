@@ -235,6 +235,7 @@ pub fn baseline(url: &Url) -> Metadata {
         category: category.into(),
         tags: Vec::new(),
         image: None,
+        confirmed_page: false,
         video: video.then(Default::default),
     };
     add_tag(&mut metadata, tag);

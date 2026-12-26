@@ -61,50 +61,82 @@ fn meta(document: &Html) -> HashMap<String, String> {
     fields
 }
 
-fn json_article(value: &Value) -> Option<&Value> {
-    if let Some(array) = value.as_array() {
-        return array.iter().find_map(json_article);
-    }
-    if let Some(graph) = value.get("@graph")
-        && let Some(article) = json_article(graph)
-    {
-        return Some(article);
-    }
-    let kind = value.get("@type").and_then(Value::as_str).unwrap_or("");
-    (value.get("headline").is_some()
-        || matches!(
-            kind,
-            "Article" | "WebPage" | "BlogPosting" | "NewsArticle" | "Product" | "Recipe"
-        ))
-    .then_some(value)
+fn schema_type(value: &Value, wanted: &str) -> bool {
+    let kind = &value["@type"];
+    kind == wanted
+        || kind
+            .as_array()
+            .is_some_and(|types| types.iter().any(|t| t == wanted))
 }
 
-fn structured_data(document: &Html, prefer_video: bool) -> Option<Value> {
+// Resolve the page's explicit main entity across script blocks first. Otherwise
+// a sidebar VideoObject must not displace a declared article, regardless of order.
+fn structured_data(document: &Html, prefer_video: bool, article_markup: bool) -> Option<Value> {
     let selector = Selector::parse("script[type='application/ld+json']").ok()?;
-    let mut fallback = None;
-    for raw in document
+    let data: Vec<Value> = document
         .select(&selector)
         .take(16)
         .filter_map(|node| node.text().next())
-    {
-        if raw.len() > 192 * 1024 {
-            continue;
-        }
-        let Ok(data) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        let article = json_article(&data);
-        if let Some(video) = video_page::schema(&data)
-            && (prefer_video || article.is_none_or(|v| v["@type"] == "WebPage"))
+        .filter(|raw| raw.len() <= 192 * 1024)
+        .filter_map(|raw| serde_json::from_str(raw).ok())
+        .collect();
+    let mut nodes = Vec::new();
+    for value in &data {
+        for root in value
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(std::slice::from_ref(value))
         {
-            return Some(video.clone());
+            nodes.push(root);
+            if let Some(graph) = root["@graph"].as_array() {
+                nodes.extend(graph);
+            }
         }
-        if !prefer_video && article.is_some() {
-            return article.cloned();
-        }
-        fallback = fallback.or_else(|| article.cloned());
     }
-    fallback
+    let article = |v: &Value| {
+        ["Article", "BlogPosting", "NewsArticle", "Product", "Recipe"]
+            .iter()
+            .any(|k| schema_type(v, k))
+            || (v.get("headline").is_some()
+                && !video_page::is_video(v)
+                && !schema_type(v, "WebPage"))
+    };
+    let by_id: HashMap<_, _> = nodes
+        .iter()
+        .copied()
+        .filter(|n| article(n) || video_page::is_video(n))
+        .filter_map(|n| Some((n["@id"].as_str()?, n)))
+        .collect();
+    // A WebPage can refer to its main entity by @id in a different script.
+    let declared = nodes
+        .iter()
+        .copied()
+        .filter(|node| schema_type(node, "WebPage"));
+    for node in declared.chain(nodes.iter().copied()) {
+        if let Some(main) = node.get("mainEntity") {
+            let target = main["@id"]
+                .as_str()
+                .or_else(|| main.as_str())
+                .and_then(|id| by_id.get(id).copied())
+                .unwrap_or(main);
+            if video_page::is_video(target) || article(target) {
+                return Some(target.clone());
+            }
+        }
+    }
+    let mut videos = nodes.iter().copied().filter(|v| video_page::is_video(v));
+    let video = videos.next().filter(|_| videos.next().is_none());
+    let article = nodes.iter().copied().find(|v| article(v));
+    let page = nodes.iter().copied().find(|v| schema_type(v, "WebPage"));
+    (if prefer_video {
+        video.or(article)
+    } else if article_markup {
+        article
+    } else {
+        article.or(video)
+    })
+    .or(page)
+    .cloned()
 }
 
 fn json_image(base: &Url, value: &Value) -> Option<String> {
@@ -148,19 +180,26 @@ fn meta_image(base: &Url, fields: &HashMap<String, String>) -> Option<String> {
 }
 
 fn challenge(title: &str) -> bool {
-    let title = title.to_ascii_lowercase();
-    [
-        "just a moment",
-        "attention required",
-        "access denied",
-        "captcha",
-        "安全验证",
-        "环境异常",
-        "访问受限",
-        "人机验证",
-    ]
-    .iter()
-    .any(|term| title.contains(term))
+    let title = title.trim().to_ascii_lowercase();
+    let heading = title.split(" - ").next().unwrap_or_default();
+    let heading = heading
+        .split(" | ")
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['.', '…', '!', '！', ' ']);
+    matches!(
+        heading,
+        "just a moment"
+            | "attention required"
+            | "access denied"
+            | "captcha"
+            | "安全验证"
+            | "环境异常"
+            | "访问受限"
+            | "人机验证"
+            | "请完成安全验证"
+            | "请完成人机验证"
+    ) || title.starts_with("attention required! | cloudflare")
 }
 
 /// Parse static HTML only. No web view, cookies, embedded scripts or subresource loading.
@@ -182,9 +221,15 @@ pub fn parse(page: net::Page, with_text: bool) -> Result<(Metadata, Option<Strin
             .iter()
             .find_map(|key| fields.get(*key).map(String::as_str))
     };
-    let video = data.video.is_some()
+    let tentative = crate::is_ambiguous_short_link(page.url.as_str());
+    let video = (data.video.is_some() && !tentative)
         || field(&["og:type"]).is_some_and(|s| s == "video" || s.starts_with("video."));
-    let json = structured_data(&html, video).unwrap_or(Value::Null);
+    let article_markup = field(&["og:type"]) == Some("article")
+        || (data.site == "哔哩哔哩" && page.url.path().starts_with("/read/"))
+        || Selector::parse("article p, [itemprop=articleBody], #mw-content-text p, #js_content p")
+            .ok()
+            .is_some_and(|selector| html.select(&selector).next().is_some());
+    let json = structured_data(&html, video, article_markup).unwrap_or(Value::Null);
     if rules::site_rule(&page.url).is_none()
         && let Some(site) = field(&["og:site_name", "application-name"])
             .or_else(|| json["publisher"]["name"].as_str())
@@ -216,7 +261,11 @@ pub fn parse(page: net::Page, with_text: bool) -> Result<(Metadata, Option<Strin
             }
         }
     }
-    if video || video_page::is_video(&json) {
+    let article = article_markup
+        || ["Article", "BlogPosting", "NewsArticle"]
+            .iter()
+            .any(|ty| schema_type(&json, ty));
+    if video || (video_page::is_video(&json) && field(&["og:type"]) != Some("article")) {
         if data.video.is_none() {
             keywords.insert(0, "视频".into());
         }
@@ -224,6 +273,10 @@ pub fn parse(page: net::Page, with_text: bool) -> Result<(Metadata, Option<Strin
         rules::classify(&mut data, &keywords);
         // Text adjacent to players is often unrelated discussion or recommendations.
         return Ok((data, None));
+    }
+    if article {
+        data.video = None;
+        data.confirmed_page = true;
     }
     let title = field(&["og:title", "twitter:title"])
         .or_else(|| json["headline"].as_str())
@@ -233,7 +286,25 @@ pub fn parse(page: net::Page, with_text: bool) -> Result<(Metadata, Option<Strin
         .or_else(|| text(&html, "title", 1))
         .or_else(|| text(&html, "h1", 1))
         .ok_or("网页没有可用标题")?;
-    if challenge(&title) {
+    // An encyclopedia or technical article can itself be titled "CAPTCHA".
+    let blocked = |title: &str| {
+        challenge(title)
+            && !(article
+                && title.to_ascii_lowercase().starts_with("captcha")
+                && text(
+                    &html,
+                    "article p, main p, [itemprop=articleBody], #mw-content-text p, #js_content p",
+                    24,
+                )
+                .is_some())
+    };
+    if blocked(&title)
+        || text(&html, "title", 1).is_some_and(|s| blocked(&s))
+        || (!article
+            && Selector::parse("#challenge-form, form#captcha-form")
+                .ok()
+                .is_some_and(|s| html.select(&s).next().is_some()))
+    {
         return Err("网站需要验证，无法读取预览".into());
     }
     data.title = clean(&title, 140);
