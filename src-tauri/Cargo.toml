@@ -1,6 +1,6 @@
 [package]
 name = "cyber-hamster"
-version = "0.3.0"
+version = "0.3.1"
 description = "赛博仓鼠 · 本地链接收藏夹"
 edition = "2024"
 publish = false

@@ -19,10 +19,12 @@ pub struct Provider {
 }
 
 #[derive(Debug)]
-enum Failure {
+pub(crate) enum Failure {
     Reader(String),
     Other(String),
 }
+
+pub(crate) type SummaryResult = Result<String, Failure>;
 
 impl From<String> for Failure {
     fn from(value: String) -> Self {
@@ -46,8 +48,7 @@ const BAD_BASE: &str = "请填写 HTTPS 地址。本机服务也可使用 http:/
 const BAD_PATH: &str = "请检查接口路径，例如 /v1/messages。";
 const BAD_REPLY: &str = "未收到有效的 Messages 回复，请检查接口格式和模型名称。";
 const NO_TEXT: &str = "没有读到可用正文，无法生成摘要。";
-const NO_FETCH: &str =
-    "未能确认模型读取了这个链接，请检查网页读取工具是否可用，或改用本机提取正文。";
+const NO_FETCH: &str = "模型没有返回与这个链接匹配的网页内容。";
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TEXT_CHARS: usize = 12_000;
 
@@ -147,7 +148,7 @@ fn connection_error(error: reqwest::Error) -> String {
 
 const DEEPSEEK_MESSAGES: &str = "https://api.deepseek.com/anthropic/v1/messages";
 const DEEPSEEK_TOOL: &str = "deepseek_read_url";
-const TOOL_REJECTED: &str = "服务不接受网页读取工具。可在本次总结中改发本机提取的正文。";
+const TOOL_REJECTED: &str = "当前服务不支持网页读取工具。";
 
 fn deepseek(endpoint: &str) -> bool {
     endpoint.trim_end_matches('/') == DEEPSEEK_MESSAGES
@@ -274,7 +275,7 @@ async fn post(p: &Provider, key: &str, mut request: Value) -> Result<Value, Fail
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(connection_error)? {
         if chunk.len() > MAX_RESPONSE_BYTES - data.len() {
-            return Err("接口回复过大，请改用本机提取正文。".into());
+            return Err("接口回复过大，无法处理。".into());
         }
         data.extend_from_slice(&chunk);
     }
@@ -295,12 +296,30 @@ fn answer(reply: &Value, expected: Option<(&Url, Reader)>) -> Result<String, Fai
         return Err(BAD_REPLY.into());
     }
     match reply.get("stop_reason").and_then(Value::as_str) {
-        Some("end_turn" | "stop_sequence") | None => {}
-        Some("max_tokens" | "model_context_window_exceeded") => {
+        // Some Messages gateways translate a normal finish to "stop". The
+        // link and actual fetched content are still verified below.
+        Some("end_turn" | "stop_sequence" | "stop") | None => {}
+        Some("max_tokens" | "model_context_window_exceeded" | "length") => {
             return Err("模型回复被截断，未保存摘要。".into());
         }
-        Some("refusal") => return Err("模型无法处理此内容。".into()),
-        Some(_) => return Err("模型没有完成回复，请检查接口和工具支持。".into()),
+        Some("refusal" | "content_filter") => return Err("模型无法处理此内容。".into()),
+        // We offer only a server-side reader. Never execute client tools or
+        // trust partial text. Only a read request can opt into a text retry.
+        Some("tool_use" | "tool_calls" | "function_call") if expected.is_some() => {
+            return Err(Failure::Reader(
+                "模型要求客户端调用工具，未能直接读取网页。".into(),
+            ));
+        }
+        Some("pause_turn") if expected.is_some() => {
+            return Err(Failure::Reader(
+                "模型服务暂停了网页读取，未返回最终摘要。".into(),
+            ));
+        }
+        Some("tool_use" | "tool_calls" | "function_call") => {
+            return Err("模型请求调用工具，请检查服务是否支持普通文本回复。".into());
+        }
+        Some("pause_turn") => return Err("模型服务暂停了回复，请稍后重试。".into()),
+        Some(_) => return Err("接口返回了无法识别的结束状态，请检查 Messages 接口兼容性。".into()),
     }
     let blocks = reply["content"].as_array().ok_or(BAD_REPLY)?;
     let mut ready = expected.is_none();
@@ -330,16 +349,12 @@ fn answer(reply: &Value, expected: Option<(&Url, Reader)>) -> Result<String, Fai
                 );
             }
             Some("web_fetch_tool_result") => {
-                let (page, reader) = expected.ok_or_else(|| Failure::Reader(NO_FETCH.into()))?;
+                let (page, reader) = expected.ok_or(BAD_REPLY)?;
                 let result = &block["content"];
                 if result["type"] == "web_fetch_tool_result_error" {
                     let message = match result["error_code"].as_str() {
-                        Some("url_not_allowed") => {
-                            "模型服务不允许读取这个网址。可改用本机提取正文。"
-                        }
-                        Some("url_not_accessible") => {
-                            "模型服务无法访问原网页。可改用本机提取正文。"
-                        }
+                        Some("url_not_allowed") => "模型服务不允许读取这个网址。",
+                        Some("url_not_accessible") => "模型服务无法访问原网页。",
                         Some("unavailable") => "模型的网页读取服务暂时不可用，请稍后重试。",
                         _ => NO_FETCH,
                     };
@@ -429,24 +444,29 @@ pub async fn summarize_page(
     body: Option<&str>,
     permitted: impl Fn() -> Result<(), String>,
     local: impl Future<Output = Option<String>>,
-) -> Result<String, String> {
+) -> SummaryResult {
     permitted()?;
     let result = summarize(provider, key, url, body).await;
-    if provider.mode == "web_fetch"
-        && provider.fallback
-        && matches!(result, Err(Failure::Reader(_)))
-    {
-        permitted()?;
-        if let Some(text) = local.await {
-            permitted()?;
-            let mut fallback = provider.clone();
-            fallback.mode = "text".into();
-            return summarize(&fallback, key, url, Some(&text))
-                .await
-                .map_err(String::from);
-        }
+    if provider.mode == "text" {
+        return result.map_err(|error| format!("正文总结失败。{}", String::from(error)).into());
     }
-    result.map_err(String::from)
+    let Err(Failure::Reader(reason)) = result else {
+        return result;
+    };
+    if !provider.fallback {
+        return Err(Failure::Reader(reason));
+    }
+    permitted()?;
+    let text = local.await;
+    permitted()?;
+    let Some(text) = text.filter(|s| !s.trim().is_empty()) else {
+        return Err(format!("{reason}本机也没有提取到正文，请确认网页可公开阅读。").into());
+    };
+    let mut fallback = provider.clone();
+    fallback.mode = "text".into();
+    summarize(&fallback, key, url, Some(&text))
+        .await
+        .map_err(|error| format!("已改用本机正文，但总结失败。{}", String::from(error)).into())
 }
 
 async fn summarize(
@@ -834,6 +854,7 @@ mod tests {
             .await
             .unwrap_err();
             handle.join().unwrap();
+            let error = String::from(error);
             if phase == 0 {
                 assert!(error.contains("422"));
             } else {
@@ -844,30 +865,117 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opted_in_reader_rejection_retries_once_with_only_the_text() {
+    async fn opted_in_reader_failures_retry_once_with_only_the_text() {
+        let tool = json!({"type":"tool_use","name":"web_fetch","id":"t","input":{"url":ARTICLE}});
+        for (status, reply) in [
+            (400, json!({"error":"unsupported web_fetch"})),
+            (200, json!({"stop_reason":"tool_use", "content":[tool]})),
+            (
+                200,
+                json!({"stop_reason":"pause_turn", "content":[fetched(ARTICLE),{"type":"text","text":"未完成"}]}),
+            ),
+            (
+                200,
+                json!({"stop_reason":"stop", "content":[{"type":"text","text":"没有网页读取凭据"}]}),
+            ),
+        ] {
+            let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut p = profile(&format!("http://{}", socket.local_addr().unwrap()));
+            p.mode = "web_fetch".into();
+            p.fallback = true;
+            let handle = thread::spawn(move || {
+                let first = respond(&socket, status, reply);
+                let second = respond(
+                    &socket,
+                    200,
+                    json!({"stop_reason":"stop","content":[{"type":"text","text":"本机正文总结。"}]}),
+                );
+                (first.1, second.1)
+            });
+            let summary = summarize_page(&p, KEY, ARTICLE, None, || Ok(()), async {
+                Some("测试正文".into())
+            })
+            .await
+            .unwrap();
+            assert_eq!(summary, "本机正文总结。");
+            let (first, second) = handle.join().unwrap();
+            assert!(first["tools"].is_array() && first.to_string().contains(ARTICLE));
+            assert!(!first.to_string().contains("测试正文"));
+            assert!(second.get("tools").is_none() && second.to_string().contains("测试正文"));
+            assert!(!second.to_string().contains(ARTICLE));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_unresolved_reader_errors_offer_a_manual_text_retry() {
+        for (reason, allowed, offer) in [
+            ("tool_use", false, true),
+            ("pause_turn", false, true),
+            ("max_tokens", true, false),
+            ("refusal", true, false),
+            ("content_filter", true, false),
+            ("untrusted-stop-reason", true, false),
+        ] {
+            let (mut p, handle) = gateway(200, json!({"stop_reason":reason,"content":[]}));
+            p.mode = "web_fetch".into();
+            p.fallback = allowed;
+            let error = summarize_page(&p, KEY, ARTICLE, None, || Ok(()), async {
+                panic!("unexpected local text extraction")
+            })
+            .await
+            .unwrap_err();
+            handle.join().unwrap();
+            assert_eq!(matches!(error, Failure::Reader(_)), offer);
+            assert!(!String::from(error).contains(reason));
+        }
+    }
+
+    #[tokio::test]
+    async fn extraction_failure_and_text_errors_do_not_offer_the_same_retry() {
+        let (mut p, handle) = gateway(200, json!({"stop_reason":"pause_turn","content":[]}));
+        p.mode = "web_fetch".into();
+        p.fallback = true;
+        let error = summarize_page(&p, KEY, ARTICLE, None, || Ok(()), async { None })
+            .await
+            .unwrap_err();
+        handle.join().unwrap();
+        assert!(matches!(error, Failure::Other(ref s) if s.contains("本机也没有提取到正文")));
+
+        let (p, handle) = gateway(200, json!({"stop_reason":"tool_use","content":[]}));
+        let error = summarize_page(&p, KEY, ARTICLE, Some("测试正文"), || Ok(()), async {
+            panic!("text retry loop")
+        })
+        .await
+        .unwrap_err();
+        handle.join().unwrap();
+        assert!(matches!(error, Failure::Other(ref s) if s.starts_with("正文总结失败")));
+    }
+
+    #[tokio::test]
+    async fn failed_second_request_reports_the_text_stage_and_stops() {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut p = profile(&format!("http://{}", socket.local_addr().unwrap()));
         p.mode = "web_fetch".into();
         p.fallback = true;
         let handle = thread::spawn(move || {
-            let first = respond(&socket, 400, json!({"error":"unsupported web_fetch"}));
-            let second = respond(
+            respond(
                 &socket,
                 200,
-                json!({"content":[{"type":"text","text":"本机正文总结。"}]}),
+                json!({"stop_reason":"tool_use", "content":[]}),
             );
-            (first.1, second.1)
+            respond(
+                &socket,
+                200,
+                json!({"stop_reason":"pause_turn", "content":[]}),
+            )
         });
-        let summary = summarize_page(&p, KEY, ARTICLE, None, || Ok(()), async {
+        let error = summarize_page(&p, KEY, ARTICLE, None, || Ok(()), async {
             Some("测试正文".into())
         })
         .await
-        .unwrap();
-        assert_eq!(summary, "本机正文总结。");
-        let (first, second) = handle.join().unwrap();
-        assert!(first["tools"].is_array() && first.to_string().contains(ARTICLE));
-        assert!(second.get("tools").is_none() && second.to_string().contains("测试正文"));
-        assert!(!second.to_string().contains(ARTICLE));
+        .unwrap_err();
+        assert!(matches!(error, Failure::Other(ref s) if s.contains("已改用本机正文")));
+        assert!(handle.join().unwrap().1.get("tools").is_none());
     }
 
     #[tokio::test]

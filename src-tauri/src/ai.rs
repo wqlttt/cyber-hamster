@@ -1,7 +1,7 @@
 //! AI runs only after a manual command or a confirmed new bookmark with explicit opt-in.
 //! Keep the exact selected profile for a job so queued work cannot follow a switch.
 use crate::{
-    messages::{self, Provider},
+    messages::{self, Provider, SummaryResult},
     notify,
     profiles::{Profile, Profiles, Settings},
     store::{Bookmark, Library, Result, Task},
@@ -228,7 +228,7 @@ async fn run(
     url: &str,
     job: &Job,
     mut extracted: Option<String>,
-) -> Result<String> {
+) -> SummaryResult {
     let id = task.id;
     let _slot = SLOTS.acquire().await.map_err(|_| "总结任务已取消")?;
     check(app, task, job)?;
@@ -272,7 +272,7 @@ async fn run(
     .await?;
     if let Some(caption) = caption {
         check(app, task, job)?;
-        return messages::summarize_video(&job.profile.provider, &key, &caption).await;
+        return Ok(messages::summarize_video(&job.profile.provider, &key, &caption).await?);
     }
     let mut provider = job.profile.provider.clone();
     if job.text_once {

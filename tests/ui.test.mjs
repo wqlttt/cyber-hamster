@@ -35,6 +35,8 @@ async function boot(t, options = {}) {
       caption = null,
       covered = false,
       startupChange = false,
+      summaryError = null,
+      canRetryText = false,
     }) => {
       Object.defineProperty(navigator, 'platform', { value: platform })
       const profile = {
@@ -64,7 +66,8 @@ async function boot(t, options = {}) {
         summary: null,
         summary_model: null,
         summarizing: false,
-        summary_error: null,
+        summary_error: summaryError,
+        summary_can_retry_text: canRetryText,
         has_cover: covered,
         cover_version: 0,
         custom_cover: false,
@@ -115,6 +118,10 @@ async function boot(t, options = {}) {
               return
             case 'star':
               row.starred = args.value
+              return
+            case 'summarize_link':
+              row.summary_can_retry_text = false
+              row.summary_error = '正文总结失败。模型服务暂停了回复，请稍后重试。'
               return
             case 'retry':
             case 'open_link':
@@ -317,6 +324,28 @@ test('5,000 items use a bounded DOM in both views, including resize, search and 
     await page.waitForSelector('article[data-id="5000"]')
   }
   assert.equal(await page.evaluate(() => fixture.calls.filter((c) => c.cmd === 'library').length), 1)
+})
+
+test('a reader error allows a single explicit text attempt and explains what will be sent', async (t) => {
+  const page = await boot(t, { summaryError: '网页读取暂停', canRetryText: true })
+  await page.click('article .hit')
+  const button = page.getByRole('button', { name: '改用本机提取正文' })
+  assert.equal(await button.count(), 1)
+  assert.match(await page.textContent('.summary-block'), /正文发给「示例服务」.*再次计费/)
+  await button.click()
+  await page.getByText(/正文总结失败/).waitFor()
+  assert.equal(await button.count(), 0)
+  assert.deepEqual(await page.evaluate(() => fixture.calls.filter((c) => c.cmd === 'summarize_link')), [
+    { cmd: 'summarize_link', args: { id: 1, profileId: 'p', textOnce: true } },
+  ])
+})
+
+test('authentication failures do not suggest sending the article', async (t) => {
+  const page = await boot(t, { summaryError: 'HTTP 401 · 认证失败' })
+  await page.click('article .hit')
+  await page.getByText(/认证失败/).waitFor()
+  assert.equal(await page.locator('[data-action="summarize-local"]').count(), 0)
+  assert.equal(await page.evaluate(() => fixture.calls.some((c) => c.cmd === 'summarize_link')), false)
 })
 
 test('a missing session key stays required and article fallback requires consent', async (t) => {

@@ -21,6 +21,7 @@ export type Bookmark = Metadata & {
   summary_model: string | null
   summarizing: boolean
   summary_error: string | null
+  summary_can_retry_text: boolean
   has_cover: boolean
   cover_version: number
   sync_error?: string | null

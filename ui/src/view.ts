@@ -348,13 +348,16 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
       ${item.summary_error ? `<p class="summary-error video-ai-error">${esc(item.summary_error)}</p>` : ''}
     </div>`
   }
+  const offerText = item.summary_error && item.summary_can_retry_text && !item.summarizing &&
+    !item.video && ready && profile.mode === 'web_fetch'
   return `<div class="summary-block">
     <div class="summary-bar">${icon('Sparkles', 16)}<strong>${item.video ? '文案总结' : '一句话总结'}</strong>
     ${item.summary_model ? `<small class="ellipsis">${esc(item.summary_model)}</small>` : ''}
     ${item.summarizing ? '<span class="working">正在总结…</span>' : `<button class="text" data-action="${action}">${label}</button>`}</div>
     ${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
-    ${item.summary_error ? `<p class="summary-error">${esc(item.summary_error)}</p>${!item.video && ready && profile.mode === 'web_fetch' ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>` : ''}` : ''}
-    ${!item.summarizing ? `<small>${hint}</small>` : ''}
+    ${item.summary_error ? `<p class="summary-error">${esc(item.summary_error)}</p>` : ''}
+    ${offerText ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>
+      <small>仅这次将提取的正文发给「${esc(profile.name)}」，可能再次计费。</small>` : !item.summarizing ? `<small>${hint}</small>` : ''}
   </div>`
 }
 export function detail(item: Entry, prefs: Preferences, profile?: Profile) {

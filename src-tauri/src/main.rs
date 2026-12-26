@@ -112,7 +112,7 @@ fn enrich_later(
             }
             Err(error) => {
                 if let Some((_, summary)) = job {
-                    let _ = db.finish_summary(&summary, "", Err(error));
+                    let _ = db.finish_summary(&summary, "", Err(error.into()));
                 }
             }
         }

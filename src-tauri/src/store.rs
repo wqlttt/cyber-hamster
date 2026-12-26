@@ -1,3 +1,4 @@
+use crate::messages::{Failure, SummaryResult};
 use hamster_extract::Metadata;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -84,7 +85,7 @@ impl State {
             let saved = json(&summaries).and_then(|values| {
                 self.db
                     .execute(
-                        "UPDATE summaries SET running=0,error='总结已取消'
+                        "UPDATE summaries SET running=0,error='总结已取消',retry_text=0
                  WHERE link_id IN (SELECT value FROM json_each(?))",
                         [values],
                     )
@@ -168,6 +169,7 @@ pub struct Bookmark {
     pub summary_model: Option<String>,
     pub summarizing: bool,
     pub summary_error: Option<String>,
+    pub summary_can_retry_text: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -243,11 +245,12 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
         summary_model: row.get(8)?,
         summarizing: row.get(9)?,
         summary_error: row.get(10)?,
+        summary_can_retry_text: row.get(12)?,
     })
 }
 
 const SELECT: &str = "SELECT id,meta,starred,saved,status,note,cover IS NOT NULL,
-    s.summary,s.model,coalesce(s.running,0),s.error,edited
+    s.summary,s.model,coalesce(s.running,0),s.error,edited,coalesce(s.retry_text,0)
     FROM links LEFT JOIN summaries AS s ON s.link_id=links.id";
 
 fn find(db: &Connection, id: i64) -> Result<Bookmark> {
@@ -295,12 +298,26 @@ impl Library {
              INSERT OR IGNORE INTO preferences VALUES(1,1,1);
              CREATE TABLE IF NOT EXISTS summaries(
                link_id INTEGER PRIMARY KEY REFERENCES links(id) ON DELETE CASCADE,
-               summary TEXT, model TEXT, running INTEGER NOT NULL, error TEXT
+               summary TEXT, model TEXT, running INTEGER NOT NULL, error TEXT,
+               retry_text INTEGER NOT NULL DEFAULT 0
              );
-             UPDATE summaries SET running=0,error='上次总结已中断，请重试' WHERE running=1;
              UPDATE links SET status='local' WHERE status='pending';",
         )
         .map_err(db_error)?;
+        // Older failures have no trustworthy stage. Don't guess it from translated text.
+        if !db
+            .column_exists(None, "summaries", "retry_text")
+            .map_err(db_error)?
+        {
+            db.execute_batch(
+                "ALTER TABLE summaries ADD COLUMN retry_text INTEGER NOT NULL DEFAULT 0",
+            )
+            .map_err(db_error)?;
+        }
+        db.execute(
+            "UPDATE summaries SET running=0,error='上次总结已中断，请重试',retry_text=0 WHERE running=1",
+            [],
+        ).map_err(db_error)?;
         Ok(Self {
             state: Mutex::new(State {
                 db,
@@ -460,6 +477,7 @@ impl Library {
                 item.summary = None;
                 item.summary_model = None;
                 item.summary_error = None;
+                item.summary_can_retry_text = false;
             }
         }
         let page = (created && online).then(|| db.start(item.id, Work::Page, false));
@@ -501,7 +519,7 @@ impl Library {
         }
         if let Err(error) = db.execute(
             "INSERT INTO summaries(link_id,running) VALUES(?,1)
-             ON CONFLICT(link_id) DO UPDATE SET running=1,error=NULL",
+             ON CONFLICT(link_id) DO UPDATE SET running=1,error=NULL,retry_text=0",
             [id],
         ) {
             let reason = db_error(error);
@@ -512,19 +530,19 @@ impl Library {
     }
 
     // Only a live task may commit. A failed retry keeps the previous good summary.
-    pub fn finish_summary(&self, task: &Task, model: &str, result: Result<String>) -> Result<()> {
+    pub fn finish_summary(&self, task: &Task, model: &str, result: SummaryResult) -> Result<()> {
         let mut db = self.db()?;
         if task.cancelled() {
             return Ok(());
         }
         let written = match result {
             Ok(summary) => db.execute(
-                "UPDATE summaries SET running=0,summary=?,model=?,error=NULL WHERE link_id=?",
+                "UPDATE summaries SET running=0,summary=?,model=?,error=NULL,retry_text=0 WHERE link_id=?",
                 params![summary, model, task.id],
             ),
             Err(error) => db.execute(
-                "UPDATE summaries SET running=0,error=? WHERE link_id=?",
-                params![error, task.id],
+                "UPDATE summaries SET running=0,retry_text=?,error=? WHERE link_id=?",
+                params![matches!(error, Failure::Reader(_)), String::from(error), task.id],
             ),
         }
         .map(|_| ())
@@ -863,6 +881,48 @@ mod tests {
         );
         assert_eq!(db.cover(id).unwrap(), Some(vec![9]));
         assert_eq!(db.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upgrade_preserves_summaries_and_only_offers_text_after_reader_failure() {
+        let path = std::env::temp_dir().join(format!("cyber-hamster-{}.db", uuid::Uuid::new_v4()));
+        let db = Library::open(&path).unwrap();
+        let id = db
+            .add(hamster_extract::identify(URL).unwrap(), false)
+            .unwrap()
+            .item
+            .id;
+        let task = db.begin_summary(id, None).unwrap();
+        db.finish_summary(&task, "original", Ok("已有摘要".into()))
+            .unwrap();
+        // Recreate the v0.3.0 table with a real bookmark and existing summary.
+        db.db()
+            .unwrap()
+            .execute_batch("ALTER TABLE summaries DROP COLUMN retry_text;")
+            .unwrap();
+        drop(db);
+        let db = Library::open(&path).unwrap();
+        let migrated = db.get(id).unwrap();
+        assert_eq!(migrated.summary.as_deref(), Some("已有摘要"));
+        assert!(!migrated.summary_can_retry_text);
+        let task = db.begin_summary(id, None).unwrap();
+        db.finish_summary(&task, "new", Err(Failure::Reader("读取失败".into())))
+            .unwrap();
+        drop(db);
+        let db = Library::open(&path).unwrap();
+        let item = db.get(id).unwrap();
+        assert!(item.summary_can_retry_text);
+        assert_eq!(item.summary.as_deref(), Some("已有摘要"));
+        let task = db.begin_summary(id, None).unwrap();
+        assert!(!db.get(id).unwrap().summary_can_retry_text);
+        db.finish_summary(&task, "new", Err("正文总结失败".into()))
+            .unwrap();
+        let item = db.get(id).unwrap();
+        assert!(!item.summary_can_retry_text);
+        assert_eq!(item.summary_model.as_deref(), Some("original"));
+        drop(db);
+        std::fs::remove_file(path.with_extension("lock")).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

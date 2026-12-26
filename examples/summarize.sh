@@ -102,7 +102,7 @@ status=${response: -3}
 summary=$(printf '%s' "${response%???}" | jq -ser --arg url "$url" '
   select(length == 1) | .[0]
   | select(.error == null and .type != "error")
-  | select(.stop_reason == null or .stop_reason == "end_turn" or .stop_reason == "stop_sequence")
+  | select(.stop_reason == null or .stop_reason == "end_turn" or .stop_reason == "stop_sequence" or .stop_reason == "stop")
   | reduce .content[] as $block ({ready:($url == ""),text:""};
       if $block.type == "web_fetch_tool_result" then
         $block.content as $r
