@@ -32,13 +32,13 @@ async function popup() {
       app.replaceChildren()
       return
     }
-    app.innerHTML = `<section class="clip-card">
+    app.innerHTML = `<main class="clip-card" aria-labelledby="clip-title">
       <img width="38" src="/mark.png" alt="">
-      <div class="clip-content"><strong class="ellipsis">收藏来自「${v.esc(link.site)}」的链接？</strong>
+      <div class="clip-content"><h1 class="ellipsis" id="clip-title">收藏来自「${v.esc(link.site)}」的链接？</h1>
         <div class="ellipsis clip-url">${v.esc(link.video?.caption || displayURL(link.url))}</div></div>
       <div class="clip-actions"><span class="ellipsis">${v.icon('Folder', 14)}${v.esc(link.category)}</span>
         <button data-action="dismiss">忽略</button><button data-action="save_link" class="primary">${v.icon('Plus', 14)}收藏</button></div>
-    </section>`
+    </main>`
   }
   app.addEventListener('click', async (e) => {
     const btn = (e.target as Element).closest('button')
@@ -126,7 +126,6 @@ function render(changed?: Set<number>) {
     navItems = items
     navFilter = filter
   }
-  $('#switch').innerHTML = v.switcher('monitor', prefs.monitor, '剪贴板提醒')
   $('#title').textContent = (filter.type === 'tag' ? '# ' : '') + filter.name
   $('#total').textContent = `${visible.length} 个链接`
   $('#sort-label').textContent = order.selectedOptions[0].text
@@ -199,12 +198,23 @@ async function drainChanges() {
   }
 }
 function openModal(body: string, selected?: number) {
+  const active =
+    modal.open && selected !== undefined && selected === detailId
+      ? document.activeElement?.closest<HTMLElement>('[data-action]')?.dataset.action
+      : undefined
   detailId = selected
   const scroll = modal.open && selected !== undefined ? modal.scrollTop : 0
   $('#toast').classList.remove('show')
   unloadImages(modal)
   modal.innerHTML = body
+  modal.querySelector('.dialog-title h2')!.id = 'modal-title'
   if (!modal.open) modal.showModal()
+  else {
+    // Replacing an open dialog's contents doesn't rerun native autofocus.
+    const previous = active && modal.querySelector<HTMLElement>(`[data-action="${active}"]:not(:disabled)`)
+    const focus = previous || modal.querySelector<HTMLElement>('[autofocus]') || modal.querySelector('button')
+    focus?.focus({ preventScroll: true })
+  }
   loadImages(modal)
   modal.scrollTop = scroll
 }
@@ -311,6 +321,23 @@ async function attachCover(file: File, id: number) {
 
   await refresh(id)
 }
+// The native command writes both settings together. Base rapid toggles on the
+// last successful write and update existing controls without replacing a dialog.
+let preferencesWrite = Promise.resolve()
+function togglePreference(key: keyof Preferences) {
+  preferencesWrite = preferencesWrite
+    .then(async () => {
+      const value = { ...prefs, [key]: !prefs[key] }
+      await invoke('configure', { value })
+      prefs = value
+      document.querySelectorAll(`[data-action="toggle"][data-key="${key}"]`).forEach((control) => {
+        control.setAttribute('aria-checked', String(value[key]))
+      })
+      if ($('.welcome') || (modal.open && detailId !== undefined)) render()
+    })
+    .catch(fail)
+  return preferencesWrite
+}
 async function act(button: HTMLButtonElement) {
   const { action, name, type, key, index } = button.dataset
   const id = Number(button.closest<HTMLElement>('[data-id]')?.dataset.id)
@@ -342,15 +369,8 @@ async function act(button: HTMLButtonElement) {
         }
       }
       break
-    case 'toggle': {
-      const setting = key as keyof Preferences
-      const next = { ...prefs, [setting]: !prefs[setting] }
-      await invoke('configure', { value: next })
-      prefs = next
-      render()
-      if (modal.open) openModal(v.settings(prefs, ai.current))
-      break
-    }
+    case 'toggle':
+      return togglePreference(key as keyof Preferences)
     case 'settings':
       openModal(v.settings(prefs, ai.current))
       break
@@ -437,6 +457,7 @@ async function start() {
   setRows = resultsView($('#results'), loadImages, unloadImages)
   order.value = localStorage.getItem('order') || 'new'
   prefs = await invoke<Preferences>('preferences')
+  $('#switch').innerHTML = v.switcher('monitor', prefs.monitor, '剪贴板提醒')
   ai = new AIConfig(modal, openModal, () => prefs.online)
   await ai.load()
   modal.addEventListener('close', () => {

@@ -88,6 +88,8 @@ async function boot(t, options = {}) {
             case 'plugin:event|listen':
               handlers[args.event] = callbacks[args.handler]
               return args.handler
+            case 'configure':
+              return window.fixture.onConfigure?.()
             case 'preferences':
               return { online: true, monitor: true }
             case 'ai_settings':
@@ -335,8 +337,69 @@ test('a missing session key stays required and article fallback requires consent
   assert.equal(await page.isVisible('.fallback-option'), false)
 })
 
+test('settings changes keep keyboard focus and cannot replace a newly opened dialog', async (t) => {
+  const page = await boot(t)
+  await page.keyboard.press('Control+,')
+  const settings = page.getByRole('dialog', { name: '设置' })
+  const monitor = settings.getByRole('switch', { name: '剪贴板提醒' })
+  await monitor.focus()
+  await page.keyboard.press('Space')
+  await page.waitForSelector('#switch [aria-checked="false"]')
+  assert.equal(await monitor.getAttribute('aria-checked'), 'false')
+  assert.ok(await monitor.evaluate((button) => button === document.activeElement))
+
+  await page.evaluate(() => {
+    fixture.onConfigure = () => new Promise((resolve) => (fixture.finish = resolve))
+  })
+  await page.keyboard.press('Space')
+  await page.waitForFunction(() => !!fixture.finish)
+  await page.evaluate(() => {
+    fixture.onConfigure = undefined
+  })
+  await settings.getByRole('switch', { name: '联网解析' }).press('Space')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+n')
+  await page.fill('#url', 'https://example.org/draft')
+  await page.evaluate(() => fixture.finish())
+  await page.waitForSelector('#switch [aria-checked="true"]')
+  await page.waitForFunction(() => fixture.calls.filter((c) => c.cmd === 'configure').length === 3)
+  assert.deepEqual(
+    await page.evaluate(() => fixture.calls.filter((c) => c.cmd === 'configure').map((c) => c.args.value)),
+    [
+      { monitor: false, online: true },
+      { monitor: true, online: true },
+      { monitor: true, online: false },
+    ],
+  )
+  assert.equal(await page.getByRole('dialog', { name: '添加链接' }).count(), 1)
+  assert.equal(await page.inputValue('#url'), 'https://example.org/draft')
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'url')
+})
+
+test('keyboard users can edit a bookmark and cancel deletion without losing focus', async (t) => {
+  const page = await boot(t)
+  await page.locator('article .hit').press('Enter')
+  const detail = page.getByRole('dialog', { name: '收藏详情' })
+  await detail.getByRole('button', { name: '编辑' }).press('Enter')
+  const edit = page.getByRole('dialog', { name: '编辑收藏' })
+  assert.ok(await edit.getByLabel('标题').evaluate((input) => input === document.activeElement))
+  await edit.getByRole('button', { name: '取消' }).press('Enter')
+  await detail.getByRole('button', { name: '删除收藏' }).press('Enter')
+  const cancel = page.getByRole('dialog', { name: '删除这条收藏？' }).getByRole('button', { name: '取消' })
+  assert.ok(await cancel.evaluate((button) => button === document.activeElement))
+  await page.keyboard.press('Enter')
+  assert.ok(await detail.isVisible())
+  assert.equal(await page.evaluate(() => fixture.rows.size), 1)
+})
+
 test('clipboard preview hides query strings and never fetches the candidate', async (t) => {
   const page = await boot(t, { clip: true })
+  await page.setViewportSize({ width: 368, height: 116 })
+  const popup = page.getByRole('main')
+  assert.equal(await popup.getByRole('heading', { level: 1 }).count(), 1)
+  assert.ok(
+    await popup.evaluate((el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth),
+  )
   assert.equal(await page.textContent('.clip-url'), 'example.com/resource')
   await page.click('[data-action="dismiss"]')
   assert.deepEqual(await page.evaluate(() => fixture.calls.map((c) => c.cmd)), [

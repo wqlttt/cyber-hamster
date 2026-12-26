@@ -14,6 +14,7 @@ colors:
   muted: "#607289"
   line: "#dae6f1"
   soft: "#f1f6fb"
+  search-surface: "#f6f9fc"
   sidebar: "#edf6ff"
   surface: "#ffffff"
   tag: "#edf5fb"
@@ -61,6 +62,7 @@ rounded:
   control: "8px"
   search: "9px"
   card: "13px"
+  field: "14px"
   popup: "16px"
   dialog: "19px"
 spacing:
@@ -96,14 +98,14 @@ components:
     rounded: "{rounded.icon}"
     size: "30px"
   search:
-    backgroundColor: "{colors.soft}"
+    backgroundColor: "{colors.search-surface}"
     textColor: "{colors.ink}"
     rounded: "{rounded.search}"
     height: "36px"
     padding: "0 10px 0 12px"
   url-field:
     backgroundColor: "{colors.surface}"
-    rounded: "{rounded.card}"
+    rounded: "{rounded.field}"
     height: "55px"
     padding: "6px 6px 6px 17px"
   nav-selected:
@@ -168,7 +170,7 @@ components:
 
 ## Shapes
 
-标签圆角最小，按钮与搜索框略圆。卡片和网址框共用较大圆角，卡片内的方形封面单独保留 8px 圆角。线性图标采用圆头、圆角连接。
+标签圆角最小，按钮与搜索框略圆。卡片和网址框各用 13px 和 14px 圆角，卡片内的方形封面保留 8px 圆角。线性图标采用圆头、圆角连接。
 
 ## Components
 

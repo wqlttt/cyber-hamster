@@ -157,7 +157,7 @@ export function shell() {
     </div>
     <div id="results"></div>
   </main>
-  <dialog id="modal"></dialog>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
   <div id="toast" role="status"></div>`
 }
 export function navigation(items: Entry[], filter: Filter) {
@@ -399,7 +399,7 @@ export function detail(item: Entry, prefs: Preferences, profile?: Profile) {
 export function edit(item: Entry, items: Entry[]) {
   return `<form id="edit-form" data-id="${item.id}">
     <div class="dialog-title"><h2>编辑收藏</h2>${close()}</div>
-    <label>标题<input name="title" maxlength="500" required value="${esc(item.title)}"></label>
+    <label>标题<input name="title" maxlength="500" autofocus required value="${esc(item.title)}"></label>
     ${
       item.video
         ? `<label>视频文案<textarea name="caption" maxlength="2000" placeholder="粘贴作者的简介，或写下视频讲了什么">${esc(item.video.caption || '')}</textarea></label>
