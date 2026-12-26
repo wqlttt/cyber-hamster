@@ -74,6 +74,8 @@ test('recent and starred filters, sorting leaves the library intact', () => {
 })
 
 test('new profiles use the requested Messages endpoint and model ID', () => {
+  assert.equal(defaultProvider.mode, 'smart')
+  assert.equal(defaultProvider.stream, false)
   assert.equal(defaultProvider.path, '/v1/messages')
   assert.equal(defaultProvider.model, 'claude-opus-5-5')
   assert.equal(

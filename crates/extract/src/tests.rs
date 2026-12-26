@@ -252,6 +252,38 @@ fn handles_gbk_pages_and_pdf_names() {
     assert_eq!(pdf.tags, ["PDF"]);
 }
 
+#[test]
+fn site_overviews_do_not_promote_a_login_hint_or_a_title_to_a_summary() {
+    let mut meta = identify("https://example.com/").unwrap();
+    meta.title = "设计工具导航".into();
+    for intro in [
+        "",
+        "设计工具导航",
+        "请先登录后查看完整内容，感谢您的理解",
+        "You need to enable JavaScript to run this app.",
+        "Subscribe to continue reading this article",
+    ] {
+        meta.description = intro.into();
+        assert!(meta.public_intro().is_none());
+    }
+    meta.description = "精选工具、组件和设计团队作品集。".into();
+    assert_eq!(
+        meta.public_intro(),
+        Some(format!("{}\n{}", meta.title, meta.description))
+    );
+    meta.video = Some(VideoInfo::default());
+    assert!(meta.public_intro().is_none());
+}
+
+#[tokio::test]
+#[ignore = "uses the public Designeer homepage"]
+async fn live_streamed_homepage() {
+    let (data, text) = enrich_with_text("https://designeer.xyz/").await.unwrap();
+    assert!(data.video.is_none());
+    let text = text.expect("no usable introductory text");
+    assert!(text.contains("Design inspiration") && text.chars().count() <= 12_000);
+}
+
 #[tokio::test]
 #[ignore = "uses the public Wikipedia site"]
 async fn live_wikipedia() {
@@ -404,6 +436,46 @@ fn metadata_alone_and_verification_pages_are_not_article_text() {
         .unwrap();
         assert!(body.is_none());
     }
+}
+
+#[test]
+fn streamed_page_fragments_need_a_visible_slot_and_matching_completion() {
+    let slot = r#"<main><!--$?--><template id="B:1"></template>Loading<!--/$--></main>"#;
+    let part = r#"<div hidden id="S:1"><section><p>Discover hand-picked design resources and interfaces.</p>
+        <p hidden>Keep this ordinary hidden text out of the summary.</p></section></div>"#;
+    let done = r#"<script>$RC("B:1","S:1")</script>"#;
+    let page = format!("<title>Design index</title>{slot}{part}{done}");
+    assert_eq!(
+        extract_prose(&page).as_deref(),
+        Some("Design index\nDiscover hand-picked design resources and interfaces.")
+    );
+    for invalid in [
+        page.replace(done, ""),
+        page.replace(slot, ""),
+        page.replace("<!--$?-->", ""),
+        page.replace("<script>", r#"<script type="application/json">"#),
+        page.replace(done, r#"<script>$RC("B:9","S:1")</script>"#),
+        page.replace(slot, &format!("<aside>{slot}</aside>")),
+        page.replace("div hidden", "div hidden aria-hidden=\"true\""),
+        page.replace("div hidden", "div hidden class=\"paywall\""),
+    ] {
+        assert!(extract_prose(&invalid).is_none());
+    }
+}
+
+#[test]
+fn structured_public_article_is_a_last_resort_not_a_metadata_substitute() {
+    let page = r#"<title>教程</title><script type="application/ld+json">
+        {"@type":"Article","isAccessibleForFree":true,"articleBody":"这是网站公开提供的教程内容，介绍设计灵感、可复用组件和前端工具的使用方式。"}
+        </script>"#;
+    assert!(
+        extract_prose(page)
+            .unwrap()
+            .contains("这是网站公开提供的教程内容")
+    );
+    assert!(extract_prose(&page.replace("true", "false")).is_none());
+    assert!(extract_prose(&page.replace("true", "\"False\"")).is_none());
+    assert!(extract_prose(&page.replace("教程</title>", "请完成验证</title>")).is_none());
 }
 
 #[test]

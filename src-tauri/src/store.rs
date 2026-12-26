@@ -167,6 +167,7 @@ pub struct Bookmark {
     pub custom_caption: bool,
     pub summary: Option<String>,
     pub summary_model: Option<String>,
+    pub summary_source: Option<String>,
     pub summarizing: bool,
     pub summary_error: Option<String>,
     pub summary_can_retry_text: bool,
@@ -243,6 +244,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
         custom_caption: edited & CUSTOM_CAPTION != 0,
         summary: row.get(7)?,
         summary_model: row.get(8)?,
+        summary_source: row.get(13)?,
         summarizing: row.get(9)?,
         summary_error: row.get(10)?,
         summary_can_retry_text: row.get(12)?,
@@ -250,7 +252,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
 }
 
 const SELECT: &str = "SELECT id,meta,starred,saved,status,note,cover IS NOT NULL,
-    s.summary,s.model,coalesce(s.running,0),s.error,edited,coalesce(s.retry_text,0)
+    s.summary,s.model,coalesce(s.running,0),s.error,edited,coalesce(s.retry_text,0),s.source
     FROM links LEFT JOIN summaries AS s ON s.link_id=links.id";
 
 fn find(db: &Connection, id: i64) -> Result<Bookmark> {
@@ -299,11 +301,18 @@ impl Library {
              CREATE TABLE IF NOT EXISTS summaries(
                link_id INTEGER PRIMARY KEY REFERENCES links(id) ON DELETE CASCADE,
                summary TEXT, model TEXT, running INTEGER NOT NULL, error TEXT,
-               retry_text INTEGER NOT NULL DEFAULT 0
+               retry_text INTEGER NOT NULL DEFAULT 0, source TEXT
              );
              UPDATE links SET status='local' WHERE status='pending';",
         )
         .map_err(db_error)?;
+        if !db
+            .column_exists(None, "summaries", "source")
+            .map_err(db_error)?
+        {
+            db.execute_batch("ALTER TABLE summaries ADD COLUMN source TEXT")
+                .map_err(db_error)?;
+        }
         // Older failures have no trustworthy stage. Don't guess it from translated text.
         if !db
             .column_exists(None, "summaries", "retry_text")
@@ -476,6 +485,7 @@ impl Library {
                 db.failures.remove(&(item.id, Work::Summary));
                 item.summary = None;
                 item.summary_model = None;
+                item.summary_source = None;
                 item.summary_error = None;
                 item.summary_can_retry_text = false;
             }
@@ -537,8 +547,8 @@ impl Library {
         }
         let written = match result {
             Ok(summary) => db.execute(
-                "UPDATE summaries SET running=0,summary=?,model=?,error=NULL,retry_text=0 WHERE link_id=?",
-                params![summary, model, task.id],
+                "UPDATE summaries SET running=0,summary=?,model=?,source=?,error=NULL,retry_text=0 WHERE link_id=?",
+                params![summary.text, model, summary.source, task.id],
             ),
             Err(error) => db.execute(
                 "UPDATE summaries SET running=0,retry_text=?,error=? WHERE link_id=?",
@@ -796,6 +806,12 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
+    fn saved_summary(s: &str) -> crate::messages::Summary {
+        crate::messages::Summary {
+            text: s.into(),
+            source: "local",
+        }
+    }
     use super::*;
     const URL: &str = "https://zh.wikipedia.org/wiki/Wikipedia:%E9%A6%96%E9%A1%B5";
 
@@ -847,7 +863,7 @@ mod tests {
         assert_eq!(db.get(id).unwrap().data.title, "如何用电饭煲做蛋糕");
         db.attach_cover(id, vec![9]).unwrap();
         let summary = db.begin_summary(id, None).unwrap();
-        db.finish_summary(&summary, "model", Ok("蛋糕做法".into()))
+        db.finish_summary(&summary, "model", Ok(saved_summary("蛋糕做法")))
             .unwrap();
         let stale = db.begin_summary(id, None).unwrap();
         db.edit(
@@ -862,7 +878,7 @@ mod tests {
         )
         .unwrap();
         assert!(stale.cancelled());
-        db.finish_summary(&stale, "model", Ok("旧文案".into()))
+        db.finish_summary(&stale, "model", Ok(saved_summary("旧文案")))
             .unwrap();
         db.add(share, false).unwrap();
         assert!(
@@ -893,18 +909,19 @@ mod tests {
             .item
             .id;
         let task = db.begin_summary(id, None).unwrap();
-        db.finish_summary(&task, "original", Ok("已有摘要".into()))
+        db.finish_summary(&task, "original", Ok(saved_summary("已有摘要")))
             .unwrap();
         // Recreate the v0.3.0 table with a real bookmark and existing summary.
         db.db()
             .unwrap()
-            .execute_batch("ALTER TABLE summaries DROP COLUMN retry_text;")
+            .execute_batch("ALTER TABLE summaries DROP COLUMN retry_text; ALTER TABLE summaries DROP COLUMN source;")
             .unwrap();
         drop(db);
         let db = Library::open(&path).unwrap();
         let migrated = db.get(id).unwrap();
         assert_eq!(migrated.summary.as_deref(), Some("已有摘要"));
         assert!(!migrated.summary_can_retry_text);
+        assert_eq!(migrated.summary_source, None);
         let task = db.begin_summary(id, None).unwrap();
         db.finish_summary(&task, "new", Err(Failure::Reader("读取失败".into())))
             .unwrap();
@@ -936,19 +953,24 @@ mod tests {
         let summary = db.begin_summary(id, None).unwrap();
         assert!(db.begin_summary(id, None).is_err());
         assert!(db.list().unwrap()[0].summarizing);
-        db.finish_summary(&summary, "claude-opus-5-5", Ok("百科全书首页。".into()))
-            .unwrap();
+        db.finish_summary(
+            &summary,
+            "claude-opus-5-5",
+            Ok(saved_summary("百科全书首页。")),
+        )
+        .unwrap();
         let summary = db.begin_summary(id, None).unwrap();
         db.finish_summary(&summary, "other", Err("超时".into()))
             .unwrap();
         let entry = db.get(id).unwrap();
         assert_eq!(entry.summary.as_deref(), Some("百科全书首页。"));
         assert_eq!(entry.summary_model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(entry.summary_source.as_deref(), Some("local"));
         assert!(!entry.summarizing);
         assert_eq!(entry.summary_error.as_deref(), Some("超时"));
         let summary = db.begin_summary(id, None).unwrap();
         db.remove(id).unwrap();
-        db.finish_summary(&summary, "other", Ok("已经删掉".into()))
+        db.finish_summary(&summary, "other", Ok(saved_summary("已经删掉")))
             .unwrap();
         assert_eq!(
             db.db()
@@ -1012,7 +1034,7 @@ mod tests {
         data.video.as_mut().unwrap().caption = Some(data.title.clone());
         db.finish(&added.page.unwrap(), Some(data.clone()), true)
             .unwrap();
-        db.finish_summary(&auto, "model", Ok("蛋糕做法".into()))
+        db.finish_summary(&auto, "model", Ok(saved_summary("蛋糕做法")))
             .unwrap();
         db.edit(id, patch).unwrap();
         let item = db.get(id).unwrap();
@@ -1027,11 +1049,11 @@ mod tests {
             .unwrap();
         assert!(old.cancelled());
         let new = db.begin_summary(id, None).unwrap();
-        db.finish_summary(&old, "model", Ok("旧内容".into()))
+        db.finish_summary(&old, "model", Ok(saved_summary("旧内容")))
             .unwrap();
         let current = db.get(id).unwrap();
         assert!(current.summary.is_none() && current.summarizing);
-        db.finish_summary(&new, "model", Ok("新内容".into()))
+        db.finish_summary(&new, "model", Ok(saved_summary("新内容")))
             .unwrap();
         assert_eq!(db.get(id).unwrap().summary.as_deref(), Some("新内容"));
     }
@@ -1095,7 +1117,7 @@ mod tests {
             .unwrap();
         assert!(db.finish(&added.page.unwrap(), None, true).is_err());
         assert!(
-            db.finish_summary(&summary, "model", Ok("done".into()))
+            db.finish_summary(&summary, "model", Ok(saved_summary("done")))
                 .is_err()
         );
         let item = db.get(id).unwrap();
@@ -1107,7 +1129,7 @@ mod tests {
         let (_, task) = db.retry(id).unwrap();
         db.finish(&task, None, false).unwrap();
         let summary = db.begin_summary(id, None).unwrap();
-        db.finish_summary(&summary, "model", Ok("done".into()))
+        db.finish_summary(&summary, "model", Ok(saved_summary("done")))
             .unwrap();
         assert!(db.get(id).unwrap().sync_error.is_none());
     }

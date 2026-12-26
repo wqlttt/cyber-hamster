@@ -1,5 +1,6 @@
 //! Extract public page prose from the DOM already used to read bookmark metadata.
-use scraper::{ElementRef, Html};
+use scraper::{ElementRef, Html, Selector};
+use std::collections::HashSet;
 
 use crate::clean;
 
@@ -42,6 +43,10 @@ fn priority(el: ElementRef<'_>) -> u8 {
 }
 
 fn skip(el: ElementRef<'_>) -> bool {
+    excluded(el, false)
+}
+
+fn excluded(el: ElementRef<'_>, completed: bool) -> bool {
     if matches!(
         el.value().name(),
         "head"
@@ -67,7 +72,7 @@ fn skip(el: ElementRef<'_>) -> bool {
     ) || matches!(
         el.attr("role"),
         Some("menu" | "navigation" | "dialog" | "banner" | "contentinfo" | "complementary")
-    ) || el.attr("hidden").is_some()
+    ) || (!completed && el.attr("hidden").is_some())
         || el.attr("inert").is_some()
         || el.attr("aria-hidden") == Some("true")
     {
@@ -155,12 +160,14 @@ pub fn snippet(element: ElementRef<'_>) -> String {
     clean(&raw, 260)
 }
 
-fn wall(line: &str) -> bool {
+pub(super) fn wall(line: &str) -> bool {
     let text = line.to_ascii_lowercase();
     [
         "verify you are human",
         "checking your browser",
         "enable javascript and cookies",
+        "enable javascript to run this app",
+        "enable javascript to continue",
         "sign in to continue",
         "log in to continue",
         "subscribe to continue",
@@ -204,10 +211,75 @@ impl Prose {
     }
 }
 
+// A React streamed response can put the visible article in a hidden S: segment
+// until a matching $RC call replaces the B: placeholder. Only recognize that
+// exact hand-off. Never evaluate JavaScript or lift other visibility filters.
+fn completed_segments(html: &Html) -> HashSet<String> {
+    let mut slots = HashSet::new();
+    let mut completed = HashSet::new();
+    let selected = Selector::parse("template[id], script:not([src])").unwrap();
+    for el in html.select(&selected) {
+        if let Some(id) = el.attr("id").filter(|_| el.value().name() == "template") {
+            if id.starts_with("B:")
+                && id.len() > 2
+                && id.len() <= 48
+                && id[2..].bytes().all(|c| c.is_ascii_hexdigit())
+                && el.prev_sibling().is_some_and(|node| {
+                    node.value()
+                        .as_comment()
+                        .is_some_and(|comment| &**comment == "$?")
+                })
+                && !el.ancestors().filter_map(ElementRef::wrap).any(skip)
+            {
+                slots.insert(id);
+            }
+            continue;
+        }
+        if el
+            .attr("type")
+            .is_some_and(|t| !matches!(t, "text/javascript" | "application/javascript" | "module"))
+        {
+            continue;
+        }
+        for src in el.text() {
+            for call in src.split(';').map(str::trim) {
+                let Some(args) = call.strip_prefix("$RC(").and_then(|s| s.strip_suffix(')')) else {
+                    continue;
+                };
+                if args.len() > 112 {
+                    continue;
+                }
+                let Ok([slot, id]) = serde_json::from_str::<[String; 2]>(&format!("[{args}]"))
+                else {
+                    continue;
+                };
+                if slots.remove(slot.as_str())
+                    && id.starts_with("S:")
+                    && id.len() > 2
+                    && id[2..].bytes().all(|c| c.is_ascii_hexdigit())
+                {
+                    completed.insert(id);
+                }
+            }
+        }
+    }
+    completed
+}
+
 pub fn extract(html: &Html, title: &str) -> Option<String> {
     if wall(title) {
         return None;
     }
+    visible_prose(html, title, &HashSet::new()).or_else(|| {
+        let segments = completed_segments(html);
+        if segments.is_empty() {
+            return None;
+        }
+        visible_prose(html, title, &segments)
+    })
+}
+
+fn visible_prose(html: &Html, title: &str, segments: &HashSet<String>) -> Option<String> {
     let mut prose = Prose::default();
     let mut best = (0, 0);
     let mut range = 0..0;
@@ -236,11 +308,13 @@ pub fn extract(html: &Html, title: &str) -> Option<String> {
                 prose.plain += text.chars().filter(|ch| ch.is_alphanumeric()).count();
             }
         } else if let Some(el) = ElementRef::wrap(node) {
-            if stack.len() >= MAX_DEPTH || el.value().name() == "h1" || skip(el) {
+            let completed =
+                el.value().name() == "div" && el.attr("id").is_some_and(|id| segments.contains(id));
+            if stack.len() >= MAX_DEPTH || el.value().name() == "h1" || excluded(el, completed) {
                 continue;
             }
             let tag = el.value().name();
-            let rank = priority(el);
+            let rank = if completed { 2 } else { priority(el) };
             let block = rank > 0
                 || matches!(
                     tag,

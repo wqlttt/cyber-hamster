@@ -1,7 +1,7 @@
 //! AI runs only after a manual command or a confirmed new bookmark with explicit opt-in.
 //! Keep the exact selected profile for a job so queued work cannot follow a switch.
 use crate::{
-    messages::{self, Provider, SummaryResult},
+    messages::{self, LocalPage, Provider, Summary, SummaryResult},
     notify,
     profiles::{Profile, Profiles, Settings},
     store::{Bookmark, Library, Result, Task},
@@ -114,7 +114,8 @@ pub async fn ai_test(
     provider: Provider,
     key: Option<String>,
     use_keychain: Option<bool>,
-) -> Result<()> {
+    probe: Option<messages::probe::Probe>,
+) -> Result<Option<messages::probe::Report>> {
     main_only(&window)?;
     messages::validate(&provider)?;
     let (key, provider) = with_profiles(app, move |p| {
@@ -127,7 +128,11 @@ pub async fn ai_test(
         Ok((secret, provider))
     })
     .await?;
-    messages::test(&provider, &key).await
+    if let Some(probe) = probe {
+        return messages::probe::run(&provider, &key, probe).await.map(Some);
+    }
+    messages::test(&provider, &key).await?;
+    Ok(None)
 }
 
 #[derive(Clone)]
@@ -143,7 +148,7 @@ impl Job {
     }
 
     pub fn prepare_text(&self) -> bool {
-        self.needs_text() || self.profile.provider.fallback
+        self.needs_text() || self.profile.provider.mode == "smart" || self.profile.provider.fallback
     }
 
     fn permitted(&self, settings: &Settings) -> bool {
@@ -222,12 +227,37 @@ fn check(app: &AppHandle, task: &Task, job: &Job) -> Result<()> {
     Ok(())
 }
 
+// Share the single metadata read between the bookmark and an automatic summary.
+// Do not persist the full article or silently replace errors with empty text.
+pub async fn read_page(url: &str) -> (Option<hamster_extract::Metadata>, LocalPage) {
+    match hamster_extract::enrich_with_text(url).await {
+        Ok((meta, body)) => {
+            let intro = meta.public_intro();
+            (
+                Some(meta),
+                LocalPage {
+                    body,
+                    intro,
+                    issue: None,
+                },
+            )
+        }
+        Err(message) => (
+            None,
+            LocalPage {
+                issue: Some(message),
+                ..Default::default()
+            },
+        ),
+    }
+}
+
 async fn run(
     app: &AppHandle,
     task: &Task,
     url: &str,
     job: &Job,
-    mut extracted: Option<String>,
+    extracted: Option<LocalPage>,
 ) -> SummaryResult {
     let id = task.id;
     let _slot = SLOTS.acquire().await.map_err(|_| "总结任务已取消")?;
@@ -246,20 +276,6 @@ async fn run(
     } else {
         None
     };
-    let body = if caption.is_none() && job.needs_text() {
-        // Automatic mode reuses the metadata request, including its failure.
-        let text = if job.automatic {
-            extracted.take()
-        } else {
-            hamster_extract::enrich_with_text(url)
-                .await
-                .ok()
-                .and_then(|(_, text)| text)
-        };
-        Some(text.ok_or("未能提取正文。请检查网页是否可公开阅读，或改用支持读取链接的服务。")?)
-    } else {
-        None
-    };
     let profile = job.profile.clone();
     let key = with_profiles(app.clone(), move |p| {
         p.key_for(
@@ -272,33 +288,26 @@ async fn run(
     .await?;
     if let Some(caption) = caption {
         check(app, task, job)?;
-        return Ok(messages::summarize_video(&job.profile.provider, &key, &caption).await?);
+        let text = messages::summarize_video(&job.profile.provider, &key, &caption).await?;
+        return Ok(Summary {
+            text,
+            source: "video",
+        });
     }
     let mut provider = job.profile.provider.clone();
     if job.text_once {
         provider.mode = "text".into();
     }
-    messages::summarize_page(
-        &provider,
-        &key,
-        url,
-        body.as_deref(),
-        || check(app, task, job),
-        async {
-            if job.automatic {
-                extracted
-            } else {
-                hamster_extract::enrich_with_text(url)
-                    .await
-                    .ok()
-                    .and_then(|(_, text)| text)
-            }
-        },
-    )
+    messages::summarize_page(&provider, &key, url, || check(app, task, job), async {
+        match extracted {
+            Some(page) => page,
+            None => read_page(url).await.1,
+        }
+    })
     .await
 }
 
-pub fn enqueue(app: AppHandle, url: String, job: Job, task: Task, extracted: Option<String>) {
+pub fn enqueue(app: AppHandle, url: String, job: Job, task: Task, extracted: Option<LocalPage>) {
     tauri::async_runtime::spawn(async move {
         let result = task.run(run(&app, &task, &url, &job, extracted)).await;
         if let Some(result) = result {
@@ -328,6 +337,7 @@ mod tests {
                     model: "claude-opus-5-5".into(),
                     auth: "api_key".into(),
                     mode: "web_fetch".into(),
+                    stream: false,
                     fallback: false,
                     prompt: String::new(),
                 },

@@ -19,6 +19,7 @@ export type Bookmark = Metadata & {
   status: 'pending' | 'ready' | 'unavailable' | 'local'
   summary: string | null
   summary_model: string | null
+  summary_source?: 'local' | 'client' | 'server' | 'intro' | 'video' | null
   summarizing: boolean
   summary_error: string | null
   summary_can_retry_text: boolean
@@ -184,7 +185,8 @@ export type Provider = {
   path: string
   model: string
   auth: 'api_key' | 'bearer'
-  mode: 'web_fetch' | 'text'
+  mode: 'smart' | 'web_fetch' | 'text'
+  stream: boolean
   prompt: string
   fallback?: boolean
 }
@@ -194,10 +196,22 @@ export const defaultProvider: Provider = {
   path: '/v1/messages',
   model: 'claude-opus-5-5',
   auth: 'api_key',
-  mode: 'web_fetch',
+  mode: 'smart',
+  stream: false,
   fallback: false,
   prompt: '',
 }
+export const readMode = { smart: '智能总结', web_fetch: '模型读链接', text: '本机提取正文' }
+
+export function disclosure(p: Pick<Provider, 'mode' | 'fallback'>) {
+  if (p.mode === 'smart')
+    return '优先发送本机提取的正文。正文不足时会发送网址（含查询参数），必要时再发送标题和网站简介。'
+  if (p.mode === 'text') return '只发送本机提取的标题和正文，不另附网址。'
+  return p.fallback
+    ? '先发送网址（含查询参数）。如需应用代读或读取失败，还会发送本机提取的正文。'
+    : '只发送网址（含查询参数），由服务读取网页。'
+}
+
 export type Profile = Provider & {
   id: string
   needs_key?: boolean

@@ -48,7 +48,7 @@ import {
   CheckCheck,
   LockKeyhole,
 } from 'lucide'
-import { categories, dateLabel, matches, samples, scopes } from './model'
+import { categories, dateLabel, disclosure, matches, samples, scopes } from './model'
 import type { Bookmark as Entry, Filter, Metadata, Preferences, Profile } from './model'
 
 const windows = navigator.platform.startsWith('Win')
@@ -286,7 +286,11 @@ function artwork(item: Entry) {
 export function entry(item: Entry) {
   const site = esc(item.site)
   const caption = item.video?.caption
-  const preview = item.summarizing ? '正在总结…' : item.summary
+  const preview = item.summarizing
+    ? '正在总结…'
+    : item.summary && item.summary_source === 'intro'
+      ? '根据网站简介 · ' + item.summary
+      : item.summary
   return `<article data-id="${item.id}">
     <button class="hit" data-action="detail" title="查看详情" aria-label="查看 ${esc(item.title)}"></button>
     ${artwork(item)}
@@ -316,13 +320,15 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
       <small>可手动填写${item.site === '抖音' ? '，或粘贴完整的抖音分享文本' : ''}。${prefs.online ? '也可以重新获取公开的作品信息。' : ''}</small>
       ${prefs.online ? '<button class="text summary-fallback" data-action="retry">重新获取作品信息</button>' : ''}</div>`
   }
-  const message = item.video
-    ? '视频文案'
-    : profile?.mode === 'text'
-      ? '提取的正文'
-      : profile?.fallback
-        ? '网址（含查询参数），读取失败时也会发送提取的正文'
-        : '网址（含查询参数）'
+  const source =
+    item.summary_source &&
+    {
+      local: '本机正文',
+      client: '应用代读',
+      server: '模型读链接',
+      intro: '根据网站简介',
+      video: '视频文案',
+    }[item.summary_source]
   const ready = profile && prefs.online
   const action = ready ? 'summarize' : profile ? 'settings' : 'configure-ai'
   const label = !profile
@@ -335,7 +341,9 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
           ? '重试'
           : '生成总结'
   const hint = ready
-    ? `将${message}发送至「${esc(profile.name)}」`
+    ? item.video
+      ? `将视频文案发送至「${esc(profile.name)}」`
+      : `使用「${esc(profile.name)}」。${disclosure(profile)}`
     : profile
       ? '联网解析已关闭'
       : '配置模型服务后可生成一句话总结。'
@@ -352,6 +360,7 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
     !item.video && ready && profile.mode === 'web_fetch'
   return `<div class="summary-block">
     <div class="summary-bar">${icon('Sparkles', 16)}<strong>${item.video ? '文案总结' : '一句话总结'}</strong>
+    ${source ? `<small class="summary-source">${esc(source)}</small>` : ''}
     ${item.summary_model ? `<small class="ellipsis">${esc(item.summary_model)}</small>` : ''}
     ${item.summarizing ? '<span class="working">正在总结…</span>' : `<button class="text" data-action="${action}">${label}</button>`}</div>
     ${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
@@ -432,7 +441,7 @@ export function settings(prefs: Preferences, profile?: Profile) {
      ${switcher('online', prefs.online, '联网解析')}</div>
    <div class="option"><div><strong>AI 配置</strong><p>${profile ? `当前服务为「${esc(profile.name)}」，使用 ${esc(profile.model)}。` : '添加 Messages 接口，为收藏生成一句话总结。'}</p></div>
    <button class="secondary" data-action="configure-ai">管理服务${icon('ChevronRight', 14)}</button></div>
-   <p class="privacy">${icon('LockKeyhole', 16)}收藏保存在本机。使用 AI 总结时会向指定服务发送网址或正文。</p>
+   <p class="privacy">${icon('LockKeyhole', 16)}收藏保存在本机。根据读取设置，AI 服务会收到正文、网址、网站简介或视频文案。</p>
    <p class="footnote">关闭窗口后仍在后台运行。${windows ? '单击系统托盘图标可重新打开，右键可完全退出。' : '按 ⌘ Q 完全退出。'}</p>
    </section>`
 }

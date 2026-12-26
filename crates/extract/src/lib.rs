@@ -24,6 +24,25 @@ pub struct Metadata {
     pub video: Option<VideoInfo>,
 }
 
+impl Metadata {
+    /// A site description is lower fidelity than a page body. Only use this on
+    /// fresh HTTP metadata, never on a user-edited title or as article text.
+    pub fn public_intro(&self) -> Option<String> {
+        let title = self.title.trim();
+        let intro = self.description.trim();
+        if self.video.is_some()
+            || title.is_empty()
+            || intro.eq_ignore_ascii_case(title)
+            || intro.chars().filter(|c| c.is_alphanumeric()).count() < 12
+            || article::wall(title)
+            || article::wall(intro)
+        {
+            return None;
+        }
+        Some(format!("{title}\n{intro}"))
+    }
+}
+
 mod article;
 mod html;
 mod net;

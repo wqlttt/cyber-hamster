@@ -445,10 +445,43 @@ mod tests {
             model: "claude-opus-5-5".into(),
             auth: "api_key".into(),
             mode: "text".into(),
+            stream: false,
             fallback: false,
             prompt: String::new(),
         };
         (profiles, vault, p)
+    }
+
+    #[test]
+    fn older_profiles_keep_their_consent_and_stream_is_per_service() {
+        let (db, _, mut p) = fixture();
+        p.mode = "web_fetch".into();
+        let mut old = serde_json::to_value(&p).unwrap();
+        old.as_object_mut().unwrap().remove("stream");
+        old.as_object_mut().unwrap().remove("fallback");
+        let mut upgraded: Provider = serde_json::from_value(old).unwrap();
+        assert!(!upgraded.stream && !upgraded.fallback);
+        assert_eq!(upgraded.mode, "web_fetch");
+        let first = db
+            .save(None, upgraded.clone(), Some("test-value".into()), false)
+            .unwrap()
+            .active
+            .unwrap();
+        db.set_automatic(true).unwrap();
+        upgraded.stream = true;
+        db.save(Some(first.clone()), upgraded.clone(), None, false)
+            .unwrap();
+        db.save(None, p, Some("another-test-value".into()), false)
+            .unwrap();
+        let saved = db.list().unwrap();
+        assert!(saved.profiles[0].provider.stream && !saved.profiles[1].provider.stream);
+        assert!(saved.automatic);
+        upgraded.mode = "smart".into();
+        assert!(
+            !db.save(Some(first), upgraded, None, false)
+                .unwrap()
+                .automatic
+        );
     }
 
     #[test]

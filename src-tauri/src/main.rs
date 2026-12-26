@@ -87,10 +87,8 @@ fn enrich_later(
                     .as_ref()
                     .is_some_and(|(job, t)| !t.cancelled() && job.prepare_text())
                 {
-                    hamster_extract::enrich_with_text(&url)
-                        .await
-                        .map(|(m, body)| (Some(m), body))
-                        .unwrap_or_default()
+                    let (meta, page) = ai::read_page(&url).await;
+                    (meta, Some(page))
                 } else {
                     (hamster_extract::enrich(&url).await.ok(), None)
                 }

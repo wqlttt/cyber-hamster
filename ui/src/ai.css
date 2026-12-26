@@ -101,6 +101,10 @@ dialog:has(.ai-pane) {
   padding: 0;
   margin-bottom: 7px;
 }
+.modes {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
 .modes label {
   display: flex;
   cursor: pointer;
@@ -118,7 +122,7 @@ dialog:has(.ai-pane) {
 }
 .modes input {
   flex: none;
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   width: 14px;
   height: 14px;
   accent-color: var(--accent);
@@ -129,12 +133,87 @@ dialog:has(.ai-pane) {
 .modes label:has(input:checked) strong {
   color: var(--deep);
 }
-.modes small {
-  display: block;
-  margin-top: 3px;
-  font-size: 12px;
-  font-weight: 400;
+.mode-help,
+.diagnose-head p,
+.transport span {
   color: var(--sub);
+  line-height: 1.5;
+  font-size: 12px;
+}
+.mode-help {
+  margin-top: 7px;
+}
+.transport,
+.diagnose-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.transport {
+  margin-bottom: 14px;
+}
+.transport label {
+  font-weight: 550;
+}
+.transport select {
+  cursor: pointer;
+  border: 1px solid #d1dfec;
+  background: white;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.capabilities {
+  margin-bottom: 9px;
+}
+.diagnose-head {
+  margin: 8px 0;
+}
+.diagnose-head button {
+  flex: none;
+  height: 32px;
+  font-size: 13px;
+}
+.diagnose-results {
+  scroll-margin-bottom: 70px;
+}
+.diagnose-results table {
+  border-collapse: collapse;
+  text-align: left;
+  width: 100%;
+  font-size: 12px;
+  line-height: 1.55;
+  table-layout: fixed;
+}
+.diagnose-results th,
+.diagnose-results td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.diagnose-results th {
+  font-weight: 600;
+}
+.diagnose-results th:first-child {
+  width: 16%;
+}
+.diagnose-results thead {
+  background: var(--soft);
+}
+.diagnose-results .passed {
+  color: #12654a;
+}
+.diagnose-results .failed {
+  color: #a63618;
+}
+.summary-bar .summary-source {
+  flex: none;
+  color: var(--deep);
+  font-size: 12px;
+  padding: 1px 5px;
+  background: #ddefff;
+  border-radius: 5px;
 }
 .ai-pane .fallback-option {
   display: flex;

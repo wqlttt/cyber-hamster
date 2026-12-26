@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { defaultProvider, endpoint, splitEndpoint } from './model'
+import { defaultProvider, disclosure, endpoint, readMode, splitEndpoint } from './model'
 import type { AISettings, Profile, Provider } from './model'
 import { esc, icon, iconButton } from './view'
 import './ai.css'
@@ -18,7 +18,7 @@ function list(settings: AISettings, online: boolean) {
       <span class="provider-icon">${icon('Server', 18)}</span>
       <div class="provider-desc">
         <div><strong class="ellipsis">${esc(p.name)}</strong>${current ? `<span class="current-chip">${icon('Check', 13)}使用中</span>` : ''}</div>
-        <div><span class="ellipsis" title="${esc(p.model)}">${esc(p.model)}</span><span>·</span>${p.mode === 'text' ? '本机提取' : '模型读链接'}</div>
+        <div><span class="ellipsis" title="${esc(p.model)}">${esc(p.model)}</span><span>·</span>${readMode[p.mode]} · ${p.stream ? '流式' : '非流式'}</div>
         <p class="ellipsis" title="${esc(endpoint(p))}">${esc(endpoint(p))}</p>
         ${p.needs_key ? '<small class="key-needed">需要填写 API Key</small>' : ''}
       </div>
@@ -33,7 +33,7 @@ function list(settings: AISettings, online: boolean) {
       ? '请先编辑当前服务，重新填写 API Key。'
       : !online
         ? '联网解析已关闭，暂停生成总结。'
-        : `确认新收藏后，将${active.mode === 'web_fetch' ? (active.fallback ? '网址（含查询参数），读取失败时也会发送正文' : '网址（含查询参数）') : '提取的网页正文'}发给「${esc(active.name)}」。${settings.automatic && !settings.auto_video ? '视频暂不自动总结，重新开启可包含视频文案。' : '视频收藏只发送作品文案。'}调用可能产生费用。`
+        : `确认收藏后使用「${esc(active.name)}」。${disclosure(active)}${settings.automatic && !settings.auto_video ? '视频暂不自动总结，重新开启可包含视频文案。' : '视频只发送作品文案。'}调用可能产生费用。`
   return `<section class="ai-pane">
      ${header('AI 配置')}
      <div class="ai-list-head"><strong>模型服务</strong>
@@ -71,21 +71,40 @@ function editor(profile: Profile | undefined, hasProfiles: boolean) {
       </div>
       <fieldset><legend>网页读取方式</legend>
         <div class="ai-fields modes">
-        <label><input type="radio" name="mode" value="web_fetch" ${p.mode === 'web_fetch' ? 'checked' : ''}>
-          <span><strong>模型读链接</strong><small>发送网址，包含查询参数</small></span></label>
-        <label><input type="radio" name="mode" value="text" ${p.mode === 'text' ? 'checked' : ''}>
-          <span><strong>本机提取正文</strong><small>仅发送正文，适合普通 Messages 接口</small></span></label>
+        ${(['smart', 'web_fetch', 'text'] as const)
+          .map(
+            (mode) => `<label>
+            <input type="radio" name="mode" value="${mode}" ${p.mode === mode ? 'checked' : ''}>
+            <span><strong>${readMode[mode]}</strong></span>
+          </label>`,
+          )
+          .join('')}
         </div>
-        <label class="fallback-option" ${p.mode === 'text' ? 'hidden' : ''}>
+        <p class="mode-help" id="read-help"></p>
+        <label class="fallback-option" ${p.mode !== 'web_fetch' ? 'hidden' : ''}>
           <input type="checkbox" name="fallback" ${p.fallback ? 'checked' : ''}>
-          读链接失败时，允许自动发送本机提取的正文（可能再次计费）
+          允许应用代读及发送正文重试，可能再次计费
         </label>
       </fieldset>
-      <p class="video-hint">视频收藏仅根据作品文案总结，不下载或发送视频文件。</p>
+      <div class="transport">
+        <label for="transport">响应方式</label>
+        <select id="transport" name="transport">
+          <option value="json" ${!p.stream ? 'selected' : ''}>非流式 · JSON</option>
+          <option value="sse" ${p.stream ? 'selected' : ''}>流式 · SSE</option>
+        </select>
+        <span>完整接收后保存总结</span>
+      </div>
+      <details class="capabilities"><summary>${icon('ChevronRight', 14)}检测接口能力</summary>
+        <div class="diagnose-head">
+          <p>用 example.com 和随机验证码对比两种响应方式。最多 8 次请求，可能计费。不会发送你的收藏。</p>
+          <button type="button" class="secondary" data-action="ai-diagnose">开始检测</button>
+        </div>
+        <div class="diagnose-results" aria-live="polite"></div>
+      </details>
       <details ${p.prompt ? 'open' : ''}><summary>${icon('ChevronRight', 14)}自定义总结偏好</summary>
         <textarea aria-label="总结偏好" name="prompt" maxlength="1500" placeholder="例如，优先概括解决了什么问题，保留关键数据。">${esc(p.prompt)}</textarea>
       </details>
-      <p class="privacy">${icon('LockKeyhole', 15)}Key 只保存在当前运行期间的内存中，退出应用后需要重新填写。不会将密钥写入数据库。</p>
+      <p class="privacy">${icon('LockKeyhole', 15)}Key 仅在本次运行期间保留。视频只发送作品文案。</p>
       <div class="ai-feedback" role="status"></div>
       <div class="dialog-actions">
         <button type="button" class="secondary" data-action="ai-probe">${icon('Activity', 16)}测试连接</button>
@@ -113,6 +132,7 @@ function payload(form: HTMLFormElement) {
     ...splitEndpoint(val('base_url'), val('path')),
     auth: val('auth') as Provider['auth'],
     mode: val('mode') as Provider['mode'],
+    stream: val('transport') === 'sse',
     fallback: val('mode') === 'web_fetch' && data.has('fallback'),
     prompt: val('prompt'),
   }
@@ -134,7 +154,11 @@ function preview(form: HTMLFormElement, existing?: Profile) {
       : existing.needs_key
         ? '本次运行需要重新填写 API Key'
         : '留空沿用本次运行中的 Key'
-  form.querySelector<HTMLElement>('.fallback-option')!.hidden = field('mode') !== 'web_fetch'
+  const mode = field('mode') as Provider['mode']
+  const fallback = form.querySelector<HTMLInputElement>('[name="fallback"]')!.checked
+  form.querySelector<HTMLElement>('.fallback-option')!.hidden = mode !== 'web_fetch'
+  form.querySelector<HTMLElement>('#read-help')!.textContent =
+    disclosure({ mode, fallback }) + (mode === 'smart' ? '最多两次请求，可能计费。' : '')
 }
 
 export class AIConfig {
@@ -190,7 +214,12 @@ export class AIConfig {
       path.value = split.path
       preview(form, profile)
     })
-    form.addEventListener('input', () => {
+    form.addEventListener('input', (event) => {
+      if (
+        event.target instanceof HTMLElement &&
+        !['mode', 'fallback', 'transport', 'prompt', 'name'].includes(event.target.getAttribute('name') ?? '')
+      )
+        form.querySelector('.diagnose-results')!.replaceChildren()
       preview(form, profile)
       const feedback = form.querySelector<HTMLElement>('.ai-feedback')!
       feedback.replaceChildren()
@@ -203,6 +232,48 @@ export class AIConfig {
       feedback.className = 'ai-feedback ' + kind
       feedback.textContent = message
       feedback.scrollIntoView({ block: 'nearest' })
+    }
+  }
+  private async diagnose(form: HTMLFormElement, data: ReturnType<typeof payload>) {
+    const results = form.querySelector<HTMLElement>('.diagnose-results')!
+    const checks = ['basic', 'web', 'client'] as const
+    const live = () => form.isConnected && this.dialog.open
+    results.innerHTML = `<table aria-label="接口检测结果">
+      <thead><tr><th>响应方式</th><th>普通消息</th><th>网页读取</th><th>客户端工具</th></tr></thead>
+      <tbody>${[false, true].map((stream) => `<tr><th scope="row">${stream ? '流式' : '非流式'}</th>${checks.map((probe) => `<td data-test="${stream}-${probe}">待检测</td>`).join('')}</tr>`).join('')}</tbody>
+    </table>`
+    results.scrollIntoView({ block: 'nearest' })
+    for (const stream of [false, true]) {
+      let connected = true
+      for (const probe of checks) {
+        if (!live()) return
+        const cell = results.querySelector<HTMLElement>(`[data-test="${stream}-${probe}"]`)!
+        if (!connected) {
+          cell.textContent = '已跳过'
+          continue
+        }
+        cell.textContent = '检测中…'
+        cell.className = 'working'
+        try {
+          const result = await invoke<{ passed: boolean; detail: string }>('ai_test', {
+            ...data,
+            provider: { ...data.provider, stream, prompt: '' },
+            probe,
+          })
+          if (!live()) return
+          cell.textContent = result.detail
+          cell.className = result.passed ? 'passed' : 'failed'
+          if (probe === 'basic') connected = result.passed
+        } catch (error) {
+          results.querySelectorAll('td').forEach((td) => {
+            if (td.textContent === '待检测' || td === cell) {
+              td.textContent = '已停止'
+              td.className = ''
+            }
+          })
+          throw error
+        }
+      }
     }
   }
   async act(action: string, button?: HTMLButtonElement) {
@@ -248,6 +319,11 @@ export class AIConfig {
     controls.forEach((c) => (c.disabled = true))
     const previous = this.settings
     try {
+      if (action === 'ai-diagnose' && form && input) {
+        panel.querySelector('.ai-feedback')?.replaceChildren()
+        await this.diagnose(form, input)
+        return
+      }
       if (testing) {
         const data = input ?? (profile ? { id, provider: profile, key: null, useKeychain: false } : null)
         if (!data) return

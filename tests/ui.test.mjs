@@ -97,6 +97,12 @@ async function boot(t, options = {}) {
               return { online: true, monitor: true }
             case 'ai_settings':
               return settings
+            case 'ai_test':
+              if (window.fixture.onProbe) return window.fixture.onProbe(args)
+              return { passed: true, detail: args.probe === 'web' ? '需应用代读' : '通过' }
+            case 'ai_save':
+              Object.assign(profile, args.provider)
+              return settings
             case 'library': {
               const result = structuredClone([...rows.values()])
               if (startupChange) {
@@ -364,6 +370,84 @@ test('a missing session key stays required and article fallback requires consent
   assert.equal(await page.isChecked('[name="fallback"]'), false)
   await page.check('[name="mode"][value="text"]')
   assert.equal(await page.isVisible('.fallback-option'), false)
+})
+
+test('smart profiles disclose inputs, retain the response format and verify both transports on demand', async (t) => {
+  const page = await boot(t)
+  await page.click('[data-action="configure-ai"]')
+  await page.click('[data-action="ai-new"]')
+  assert.equal(await page.isChecked('[name="mode"][value="smart"]'), true)
+  assert.match(await page.textContent('#read-help'), /网址.*网站简介/)
+  assert.equal(await page.isVisible('.fallback-option'), false)
+  await page.fill('[name="base_url"]', 'https://test.example')
+  await page.fill('[name="key"]', 'test-only')
+  await page.selectOption('#transport', 'sse')
+  await page.click('.capabilities summary')
+  assert.match(await page.textContent('.capabilities'), /最多 8 次/)
+  const tests = () =>
+    page.evaluate(() =>
+      fixture.calls.filter((c) => c.cmd === 'ai_test').map((c) => [c.args.probe, c.args.provider.stream]),
+    )
+  assert.deepEqual(await tests(), [])
+  await page.click('[data-action="ai-diagnose"]')
+  await page.waitForSelector('[data-test="true-client"].passed')
+  assert.deepEqual(
+    await tests(),
+    [false, true].flatMap((stream) => ['basic', 'web', 'client'].map((p) => [p, stream])),
+  )
+  assert.equal(await page.textContent('[data-test="false-web"]'), '需应用代读')
+  assert.equal(await page.inputValue('#transport'), 'sse')
+  for (const [width, height] of [
+    [780, 560],
+    [1152, 770],
+  ]) {
+    await page.setViewportSize({ width, height })
+    assert.ok(await page.locator('#modal').evaluate((d) => d.scrollWidth <= d.clientWidth + 1))
+  }
+  await page.click('#provider-form [type="submit"]')
+  await page.waitForSelector('[data-action="ai-edit"]')
+  const saved = await page.evaluate(() => fixture.calls.find((c) => c.cmd === 'ai_save').args.provider)
+  assert.equal(saved.stream, true)
+  assert.equal(saved.mode, 'smart')
+  assert.equal(saved.fallback, false)
+  await page.click('[data-action="ai-edit"]')
+  assert.equal(await page.inputValue('#transport'), 'sse')
+  assert.equal(await page.isChecked('[name="mode"][value="smart"]'), true)
+})
+
+test('closing diagnostics cannot launch more calls or replace a new panel', async (t) => {
+  const page = await boot(t)
+  await page.evaluate(() => {
+    fixture.onProbe = () =>
+      new Promise((resolve) => {
+        fixture.endProbe = resolve
+      })
+  })
+  await page.click('[data-action="configure-ai"]')
+  await page.click('[data-action="ai-edit"]')
+  await page.click('.capabilities summary')
+  await page.click('[data-action="ai-diagnose"]')
+  await page.waitForFunction(() => !!fixture.endProbe)
+  await page.keyboard.press('Escape')
+  await page.click('[data-action="configure-ai"]')
+  await page.evaluate(() => fixture.endProbe({ passed: true, detail: '旧测试结果' }))
+  assert.equal(await page.evaluate(() => fixture.calls.filter((c) => c.cmd === 'ai_test').length), 1)
+  assert.equal(await page.locator('.diagnose-results').count(), 0)
+})
+
+test('summary provenance is visible, including a site introduction without a full article', async (t) => {
+  const page = await boot(t)
+  await page.evaluate(() => {
+    Object.assign(fixture.rows.get(1), {
+      summary: '这是设计参考站。',
+      summary_source: 'intro',
+      summary_model: 'demo',
+    })
+    fixture.emit(1)
+  })
+  await page.getByText('这是设计参考站。').first().waitFor()
+  await page.click('article .hit')
+  assert.equal(await page.textContent('.summary-source'), '根据网站简介')
 })
 
 test('settings changes keep keyboard focus and cannot replace a newly opened dialog', async (t) => {

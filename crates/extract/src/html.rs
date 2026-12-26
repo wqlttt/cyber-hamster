@@ -330,7 +330,27 @@ pub fn parse(page: net::Page, with_text: bool) -> Result<(Metadata, Option<Strin
 
     rules::classify(&mut data, &keywords);
     let body = if with_text {
-        article::extract(&html, &data.title)
+        article::extract(&html, &data.title).or_else(|| {
+            // A script-rendered article may provide its public text in JSON-LD.
+            // Metadata, previews and paywalled excerpts are not article bodies.
+            if !article || json["isAccessibleForFree"] != true || article::wall(&data.title) {
+                return None;
+            }
+            let body = clean(json["articleBody"].as_str()?, 12_000);
+            if body.chars().filter(|c| c.is_alphanumeric()).count() < 24
+                || article::wall(&body)
+                || body == data.title
+                || body.contains('<')
+            {
+                return None;
+            }
+            Some(
+                format!("{}\n{body}", data.title)
+                    .chars()
+                    .take(12_000)
+                    .collect(),
+            )
+        })
     } else {
         None
     };
