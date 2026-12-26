@@ -2,11 +2,23 @@
 
 # 赛博仓鼠 · CyberHamster
 
-一个本地优先的 macOS 和 Windows 链接收藏夹。Rust 负责剪贴板、解析和 SQLite 存储，Tauri 2 加载本地 TypeScript、HTML 和 CSS 界面。基础收藏和分类无需账号或密钥。可以选配兼容 Messages 的服务生成一句话总结。
+复制链接，点一下收藏。网页链接、视频文案、标签和笔记保存在本机，可以按关键词、星标和分类找回来。基础功能无需账号或密钥，支持 Windows 和 macOS。
+
+**[官网](https://wqlttt.github.io/cyber-hamster/)** · [v0.3.0 发布说明](https://github.com/wqlttt/cyber-hamster/releases/tag/v0.3.0) · [所有版本](https://github.com/wqlttt/cyber-hamster/releases) · [反馈问题](https://github.com/wqlttt/cyber-hamster/issues)
+
+## 下载
+
+| 平台 | 直接下载 | 安装方式 |
+| --- | --- | --- |
+| Windows 10 / 11 x64 | [安装包 · EXE](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/CyberHamster-Windows-x64-Setup.exe) | 按提示为当前用户安装，推荐使用 |
+| Windows 10 / 11 x64 | [免安装版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/CyberHamster-Windows-x64-Portable.zip) | 完整解压后运行 `CyberHamster.exe` |
+| macOS 12 或更高版本 | [通用版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/CyberHamster-macOS-universal.zip) | 解压后把 `CyberHamster.app` 拖入「应用程序」，支持 Apple 芯片和 Intel |
+
+Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中文和英文，应用界面为简体中文。Windows 版未签名，macOS 版使用临时签名，未经 Apple 公证。系统可能提示未知发布者或阻止打开。[下载 SHA-256 校验文件](https://github.com/wqlttt/cyber-hamster/releases/download/v0.3.0/SHA256SUMS.txt)
+
+[![赛博仓鼠卡片视图，使用演示数据](docs/collection.webp)](https://wqlttt.github.io/cyber-hamster/)
 
 ## 开始使用
-
-在 macOS 上打开 `CyberHamster.app`。在 Windows 10/11 x64 上运行 `CyberHamster_*_x64-setup.exe`，按提示为当前用户安装。Windows 界面使用 WebView2，缺少运行时时安装程序可能需要联网下载。安装包提供简体中文和英文，应用界面为简体中文。
 
 1. 默认开启「剪贴板提醒」和「联网解析」，可以分别关闭。复制一个公开 HTTP 或 HTTPS 网址，或一段抖音作品分享文本。右上角会出现提醒，点击「收藏」才会写入收藏库，忽略或等约 16 秒即可跳过。重复网址通常不再提醒，能补齐视频文案时会再次提示。
 2. 手动添加时可以粘贴含单个链接的分享文本。下方会预览将保存的网址。检测到多个目标会提示拆开粘贴。首次打开时，点「维基百科」可预填示例并预览分类。
@@ -110,7 +122,7 @@ npm run build
 - `npm test` 运行 Rust 和前端逻辑测试。模拟 AI 网关需要在本机回环地址监听，不使用真实服务或密钥。可选的 `cargo test --workspace --locked -- --ignored --test-threads=1` 会串行测试 macOS 临时剪贴板和维基百科、GitHub、Figma 的公开网页及预览图。外站响应速度和访问限制会影响结果。
 - `npm run test:ui` 使用 Playwright 在独立浏览器里测试打包后的界面。测试模拟 Tauri 通信，含 5,000 条收藏、启动期间更新、编辑冲突、封面刷新、密钥状态和剪贴板弹窗。设置 `UI_ENGINE=webkit` 可改用已安装的 WebKit。
 - `npm run build` 在 macOS 生成 `dist/CyberHamster.app` 并验证临时签名，未作 Apple 公证。Windows 生成当前用户安装包 `dist/CyberHamster_*_x64-setup.exe`（x64 构建）和免安装的 `dist/CyberHamster.exe`。如果还生成了 `WebView2Loader.dll`，直接运行时请把它与程序放在同一目录。Windows 默认不签名。参考 [Tauri Windows 安装程序](https://v2.tauri.app/distribute/windows-installer/)。
-- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 `.github/workflows/desktop.yml` 在 macOS 和 Windows 上执行检查，Windows 还会静默安装并验证主窗口的隐藏和再次启动恢复。
+- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 [Desktop checks](.github/workflows/desktop.yml) 在 macOS 和 Windows 上执行检查。Windows 会分别验证安装版与免安装版的主窗口隐藏和再次启动恢复。`main` 的代码变更及手动触发的构建会保留 7 天下载包，macOS 为通用版，Windows 包括安装包和免安装版。
 
 ### Windows 手动验收
 
@@ -119,6 +131,8 @@ npm run build
 3. 关闭主窗口后，分别通过托盘和再次启动恢复。确认仅有一个主窗口。用托盘菜单完全退出，再启动并核对收藏与偏好。
 
 ### 代码位置
+
+应用使用 Rust、Tauri 2、TypeScript 和 SQLite。官网由 GitHub Pages 直接部署 `main` 分支的 `docs/`，不需要单独构建。
 
 - `crates/extract` 是独立的 Rust 解析库，域名和关键词表在 `src/rules.rs`。
 - `src-tauri/src` 管理原生窗口、macOS 与 Windows 剪贴板、Windows 托盘、后台解析队列与存储。

@@ -442,6 +442,19 @@ footer nav {
     transform: translateY(2px) scale(0.98);
   }
 }
+/* Keep the download links above the waterline when the artwork fills a wide screen. */
+@media (min-width: 2380px) {
+  :root {
+    --scene: max(850px, 28vw);
+  }
+  body::before {
+    background-position: center 75%;
+  }
+  header.wrap,
+  .intro {
+    width: min(48.8vw, 1680px);
+  }
+}
 @media (max-width: 1040px) {
   .wrap {
     width: 90%;
@@ -475,9 +488,15 @@ footer nav {
     gap: 10px;
   }
   .button {
-    width: 158px;
+    width: 162px;
     gap: 8px;
     font-size: 14px;
+  }
+  .button svg {
+    width: 20px;
+  }
+  .button small {
+    font-size: 11px;
   }
   h1 {
     font-size: 54px;
