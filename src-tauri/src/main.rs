@@ -313,6 +313,19 @@ fn main() {
             app.manage(db);
             app.manage(profiles::Profiles::open(&dir.join("profiles.sqlite3"))?);
             clipboard::start(app.handle().clone(), prefs.monitor);
+            // Both webviews invoke commands on load. Register their state first,
+            // and don't expose a partially initialized window to the user.
+            for config in &app.config().app.windows {
+                if !config.create {
+                    tauri::WebviewWindowBuilder::from_config(app, config)?
+                        .visible(false)
+                        .build()?;
+                }
+            }
+            if let Some(main) = app.get_webview_window("main") {
+                main.show()?;
+                let _ = main.set_focus();
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

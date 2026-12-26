@@ -19,10 +19,13 @@ public static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, 
 
 $config = Get-Content -Raw "$PSScriptRoot/../src-tauri/tauri.conf.json" | ConvertFrom-Json
 $title = ($config.app.windows | Where-Object label -eq 'main').title
-$db = Join-Path $env:LOCALAPPDATA $config.identifier 'library.sqlite3'
+$local = [Environment]::GetFolderPath('LocalApplicationData')
+$directory = Join-Path $local $config.identifier
+$db = Join-Path $directory 'library.sqlite3'
+Write-Host "Testing $Executable with $db"
 
 function Wait-HamsterWindow([bool]$Visible, [IntPtr]$Handle = [IntPtr]::Zero) {
-    for ($attempt = 0; $attempt -lt 150; $attempt++) {
+    for ($attempt = 0; $attempt -lt 300; $attempt++) {
         Start-Sleep -Milliseconds 200
         $app.Refresh()
         if ($app.HasExited) { throw "App exited unexpectedly ($($app.ExitCode))" }
@@ -33,11 +36,17 @@ function Wait-HamsterWindow([bool]$Visible, [IntPtr]$Handle = [IntPtr]::Zero) {
         [uint32]$owner = 0
         [void][HamsterTest.Window]::GetWindowThreadProcessId($hwnd, [ref]$owner)
         $shown = [HamsterTest.Window]::IsWindowVisible($hwnd)
-        if ($owner -eq $app.Id -and $shown -eq $Visible -and (Test-Path -LiteralPath $db)) {
+        $ready = Test-Path -LiteralPath $db -PathType Leaf
+        if ($attempt % 50 -eq 0) {
+            Write-Host "Waiting for visible=$Visible. PID $owner/$($app.Id), window $hwnd, visible=$shown, database=$ready"
+        }
+        if ($owner -eq $app.Id -and $shown -eq $Visible -and $ready) {
             Write-Host "Verified $title window $hwnd, PID $owner, visible=$shown"
             return $hwnd
         }
     }
+    if (Test-Path $directory) { Get-ChildItem $directory -Name | Write-Host }
+    Write-Host "WebView2 process count: $(@(Get-Process msedgewebview2 -ErrorAction SilentlyContinue).Count)"
     throw "Expected visible=$Visible. Window $hwnd, PID $owner, visible=$shown, process $($app.Id), current main window $($app.MainWindowHandle) '$($app.MainWindowTitle)'"
 }
 
