@@ -2,56 +2,56 @@
 name: 赛博仓鼠 CyberHamster
 description: macOS 与 Windows 上用于收藏、整理和查找链接的桌面应用
 colors:
-  accent: "#674ae4"
-  deep: "#5737d3"
-  tint: "#ede9fe"
-  selected: "#eae6fc"
-  selected-ink: "#5c3cda"
+  accent: "#0869d8"
+  deep: "#0655b3"
+  tint: "#dbeeff"
+  selected: "#0869d8"
+  selected-ink: "#ffffff"
   danger: "#be3846"
-  star: "#ffbb45"
-  ink: "#222331"
-  sub: "#56596b"
-  muted: "#6b6c7d"
-  line: "#e8e8f0"
-  soft: "#f6f6fa"
-  sidebar: "#f7f7fb"
+  star: "#ff9a25"
+  ink: "#142c48"
+  sub: "#405976"
+  muted: "#607289"
+  line: "#dae6f1"
+  soft: "#f1f6fb"
+  sidebar: "#edf6ff"
   surface: "#ffffff"
-  tag: "#f2f1fa"
-  tag-ink: "#5d577a"
+  tag: "#edf5fb"
+  tag-ink: "#426383"
   knowledge: "#578dec"
-  development: "#9578e7"
-  design: "#e580a1"
-  media: "#ef995b"
+  development: "#279dae"
+  design: "#eb7f60"
+  media: "#f6a53f"
   writing: "#46b3a5"
   lifestyle: "#7fb45f"
   tools: "#dfa636"
-  uncategorized: "#9c9eb4"
+  uncategorized: "#94a5b5"
 typography:
   headline:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei UI', 'Helvetica Neue', sans-serif"
     fontSize: "25px"
-    fontWeight: 660
+    fontWeight: 700
     lineHeight: 1.5
     letterSpacing: "-0.55px"
   welcome:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei UI', 'Helvetica Neue', sans-serif"
     fontSize: "23px"
     fontWeight: 620
     lineHeight: 1.42
     letterSpacing: "-0.5px"
   title:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei UI', 'Helvetica Neue', sans-serif"
     fontSize: "16px"
-    fontWeight: 600
-    lineHeight: 1.48
+    fontWeight: 640
+    lineHeight: 1.36
     letterSpacing: "-0.18px"
   body:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei UI', 'Helvetica Neue', sans-serif"
     fontSize: "14px"
     fontWeight: 400
     lineHeight: 1.5
   label:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif"
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei UI', 'Helvetica Neue', sans-serif"
     fontSize: "12px"
     fontWeight: 400
     lineHeight: 1.5
@@ -60,16 +60,16 @@ rounded:
   icon: "7px"
   control: "8px"
   search: "9px"
-  card: "14px"
+  card: "13px"
   popup: "16px"
   dialog: "19px"
 spacing:
   inline: "6px"
   stack: "8px"
-  inset: "15px"
-  column: "18px"
-  row: "21px"
-  gap: "34px"
+  inset: "12px"
+  column: "14px"
+  row: "14px"
+  gap: "28px"
 components:
   button-primary:
     backgroundColor: "{colors.accent}"
@@ -99,7 +99,7 @@ components:
     backgroundColor: "{colors.soft}"
     textColor: "{colors.ink}"
     rounded: "{rounded.search}"
-    height: "35px"
+    height: "36px"
     padding: "0 10px 0 12px"
   url-field:
     backgroundColor: "{colors.surface}"
@@ -110,15 +110,15 @@ components:
     backgroundColor: "{colors.selected}"
     textColor: "{colors.selected-ink}"
     rounded: "{rounded.control}"
-    height: "37px"
+    height: "38px"
     padding: "0 12px"
   tag:
     backgroundColor: "{colors.tag}"
     textColor: "{colors.tag-ink}"
     typography: "{typography.label}"
     rounded: "{rounded.tag}"
-    height: "23px"
-    padding: "0 7px"
+    height: "21px"
+    padding: "0 6px"
   bookmark:
     rounded: "{rounded.card}"
     textColor: "{colors.ink}"
@@ -134,23 +134,23 @@ components:
 
 ## Overview
 
-**Creative North Star: "安静的个人收藏夹"**
+**海盐蓝 · 安静的个人收藏夹**
 
 两端都采用两栏布局。macOS 使用覆盖式标题栏，Windows 保留系统标题栏。左侧帮助用户定位收藏，右侧让标题、来源和封面一眼可辨。
 
-第一次收藏时，暖橙色仓鼠抱着紫色文件夹，下面就是网址输入框。有了收藏后，仓鼠缩回侧栏标志，主区留给网页内容。
+官网和首次收藏页共用像素海岸插画。戴蓝色耳机的橙色仓鼠坐在海边，首次收藏时输入框就在插画下方。日常使用时，插画让位给收藏内容，侧栏只保留小头像。
 
-**Key Characteristics:**
+**界面特点**
 
-- 浅灰侧栏与白色主区用细线分隔。
-- 紫色标示主操作、当前位置和键盘焦点。
-- 分类用彩色文件夹，标签用浅灰紫底。
+- 浅蓝侧栏与白色主区用细线分隔。
+- 钴蓝标示主操作、当前位置和键盘焦点，橙色标示星标。
+- 分类用彩色文件夹，标签用浅蓝灰底。
 
 ## Colors
 
-主按钮悬停时加深紫色。当前导航行用浅紫底和较粗的紫色文字，文件夹保留分类色。金黄表示已加星，红色用于报错和确认删除。
+主按钮悬停时加深蓝色，当前导航行用钴蓝底配白字。星标以橙色填充，错误提示和确认删除使用红色。
 
-侧栏依次用蓝、紫、粉、橙、青、绿、金、灰表示知识学习、开发技术、设计灵感、影音娱乐、阅读写作、生活方式、实用工具和未分类。自定义分类按顺序循环用色。
+侧栏依次用蓝、蓝绿、珊瑚、橙、青、绿、金、灰表示知识学习、开发技术、设计灵感、影音娱乐、阅读写作、生活方式、实用工具和未分类。自定义分类按顺序循环用色。
 
 ## Typography
 
@@ -158,26 +158,26 @@ components:
 
 ## Layout
 
-侧栏宽 226px，导航和结果独立滚动。窗口宽度不超过 970px 时侧栏缩至 201px，主区左右留白缩至 23px。高度不超过 670px 时缩短导航行、工具栏并缩小插图。
+侧栏宽 218px，导航和结果独立滚动。窗口宽度不超过 970px 时侧栏缩至 201px，主区左右留白缩至 23px。高度不超过 670px 时缩短导航行、工具栏并缩小插图。
 
-网格按主区宽度排版。小于 816px 用两列，816–1170px 用三列，更宽时按最小列宽 270px 自动排布。收起侧栏后按新的可用宽度重新计算。
+横向卡片左侧是方形封面，右侧是标题、来源和标签。主区宽度小于 730px 时显示一列，730px 至 1179px 显示两列，从 1180px 起按 360px 最小列宽自动排布。列表模式下，宽窗口将标签和分类单独对齐，窄窗口将它们放回标题下方。收起侧栏后按可用宽度重新计算。
 
 ## Elevation & Depth
 
-列表用分隔线。卡片静置时只有细边框和极浅阴影，悬停时边框与阴影加深。剪贴板提醒独立浮起，对话框叠加半透明遮罩。
+列表用分隔线。卡片静置时只有细边框，悬停时边框与阴影加深。剪贴板提醒独立浮起，对话框叠加半透明遮罩。
 
 ## Shapes
 
-标签圆角最小，按钮与搜索框略圆。卡片和网址框共用较大圆角，封面沿卡片边缘裁切。线性图标采用圆头、圆角连接。
+标签圆角最小，按钮与搜索框略圆。卡片和网址框共用较大圆角，卡片内的方形封面单独保留 8px 圆角。线性图标采用圆头、圆角连接。
 
 ## Components
 
-- **首次收藏**用原作 `ui/public/hamster.svg`。输入后，来源、分类、标签或重复提示占用示例链接的位置。
-- **搜索**在 macOS 显示 ⌘ K，Windows 显示 Ctrl+K。聚焦后隐藏快捷键，输入框转白并显示紫色描边。
-- **收藏卡片**点击打开详情。悬停或键盘聚焦时显示星标和外部打开按钮，已加星的标记始终可见。无预览图时用站点标志或分类图标。
+- **首次收藏**使用 `ui/public/coast.webp`。输入后，来源、分类、标签或重复提示占用示例链接的位置。
+- **搜索**在 macOS 显示 ⌘ K，Windows 显示 Ctrl+K。聚焦后隐藏快捷键，输入框转白并显示蓝色描边。
+- **收藏卡片**点击打开详情。星标始终可见，悬停或键盘聚焦时显示外部打开按钮。无预览图时用站点标志或分类图标。
 - **剪贴板提醒**显示来源、域名、路径和分类，保留「忽略」与「收藏」。网址省略查询参数和片段。
 - **AI 配置**从侧栏或设置进入。首次打开时直接展示表单，地址下方预览完整请求地址。保存后显示服务列表，用勾选图标和文字标记当前服务。
-- **一句话总结**在收藏卡片标题下方显示，最多两行。详情中将总结与网页描述分开，提供模型名称、发送内容说明及重试操作。
+- **一句话总结**在收藏卡片标题下方显示一行预览。详情中将总结与网页描述分开，提供模型名称、发送内容说明及重试操作。
 - **视频收藏**按原比例展示静态封面，空白处使用模糊背景。缺少封面时显示场记板图标和来源。详情标注文案出处，允许用户补充文案和封面，并提供「打开原视频」。
 
 ## Do's and Don'ts

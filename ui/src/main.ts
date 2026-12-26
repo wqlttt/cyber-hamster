@@ -33,7 +33,7 @@ async function popup() {
       return
     }
     app.innerHTML = `<section class="clip-card">
-      <img width="38" src="/mark.svg" alt="">
+      <img width="38" src="/mark.png" alt="">
       <div class="clip-content"><strong class="ellipsis">收藏来自「${v.esc(link.site)}」的链接？</strong>
         <div class="ellipsis clip-url">${v.esc(link.video?.caption || displayURL(link.url))}</div></div>
       <div class="clip-actions"><span class="ellipsis">${v.icon('Folder', 14)}${v.esc(link.category)}</span>

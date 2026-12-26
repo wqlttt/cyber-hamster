@@ -1,4 +1,4 @@
-<img src="ui/public/mark.svg" width="64" height="64" alt="">
+<img src="ui/public/mark.png" width="64" height="64" alt="">
 
 # 赛博仓鼠 · CyberHamster
 
@@ -110,7 +110,7 @@ npm run build
 - `npm test` 运行 Rust 和前端逻辑测试。模拟 AI 网关需要在本机回环地址监听，不使用真实服务或密钥。可选的 `cargo test --workspace --locked -- --ignored --test-threads=1` 会串行测试 macOS 临时剪贴板和维基百科、GitHub、Figma 的公开网页及预览图。外站响应速度和访问限制会影响结果。
 - `npm run test:ui` 使用 Playwright 在独立浏览器里测试打包后的界面。测试模拟 Tauri 通信，含 5,000 条收藏、启动期间更新、编辑冲突、封面刷新、密钥状态和剪贴板弹窗。设置 `UI_ENGINE=webkit` 可改用已安装的 WebKit。
 - `npm run build` 在 macOS 生成 `dist/CyberHamster.app` 并验证临时签名，未作 Apple 公证。Windows 生成当前用户安装包 `dist/CyberHamster_*_x64-setup.exe`（x64 构建）和免安装的 `dist/CyberHamster.exe`。如果还生成了 `WebView2Loader.dll`，直接运行时请把它与程序放在同一目录。Windows 默认不签名。参考 [Tauri Windows 安装程序](https://v2.tauri.app/distribute/windows-installer/)。
-- `npm run icons` 从 `ui/public/mark.svg` 重新生成两端图标。工作流 `.github/workflows/desktop.yml` 在 macOS 和 Windows 上执行检查，Windows 还会静默安装并验证主窗口的隐藏和再次启动恢复。
+- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 `.github/workflows/desktop.yml` 在 macOS 和 Windows 上执行检查，Windows 还会静默安装并验证主窗口的隐藏和再次启动恢复。
 
 ### Windows 手动验收
 
@@ -122,4 +122,4 @@ npm run build
 
 - `crates/extract` 是独立的 Rust 解析库，域名和关键词表在 `src/rules.rs`。
 - `src-tauri/src` 管理原生窗口、macOS 与 Windows 剪贴板、Windows 托盘、后台解析队列与存储。
-- `ui/src` 包含收藏夹界面、交互和筛选逻辑。`ui/public` 存放应用图标和插画源文件。
+- `ui/src` 包含收藏夹界面、交互和筛选逻辑。`ui/public` 存放小图标和海岸插画，图标源文件为 `assets/hamster.png`。

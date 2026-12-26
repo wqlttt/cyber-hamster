@@ -134,20 +134,21 @@ export function switcher(key: keyof Preferences, value: boolean, label: string) 
 export function shell() {
   return `<aside id="sidebar">
     <div class="titlebar" data-tauri-drag-region>${iconButton('sidebar', 'PanelLeft', '收起侧边栏')}</div>
-    <div class="brand" data-tauri-drag-region><img src="/mark.svg" width="40" height="40" alt=""><div>赛博仓鼠<small>CyberHamster</small></div></div>
+    <div class="brand" data-tauri-drag-region><img src="/mark.png" width="40" height="40" alt=""><div>赛博仓鼠<small>CyberHamster</small></div></div>
     <nav id="nav" aria-label="收藏导航"></nav>
     <footer><div class="monitor">${icon('ClipboardCheck')}剪贴板提醒<span id="switch"></span></div>
-      <button class="nav-row" data-action="configure-ai">${icon('Sparkles')}AI 配置<small id="ai-indicator" class="ellipsis"></small></button>
+      <button class="nav-row" data-action="configure-ai">${icon('Server')}AI 配置<small id="ai-indicator" class="ellipsis"></small></button>
       <button class="nav-row" data-action="settings">${icon('Settings')}设置</button>
     </footer>
   </aside>
   <main>
     <div id="top" data-tauri-drag-region>
       ${iconButton('sidebar', 'PanelLeft', '展开侧边栏', 'expand')}
-      <label class="search">${icon('Search', 16)}<input id="search" type="search" placeholder="搜索标题、标签或网址" autocomplete="off" aria-label="搜索收藏"><kbd>${shortcut('K')}</kbd></label>
+      <h1 id="title"></h1>
+      <label class="search">${icon('Search', 16)}<input id="search" type="search" placeholder="搜索收藏" autocomplete="off" aria-label="搜索收藏"><kbd>${shortcut('K')}</kbd></label>
       <button class="primary new" data-action="add" title="添加链接  ${shortcut('N')}">${icon('Plus', 18)}添加链接</button>
     </div>
-    <div class="toolbar"><h1 id="title"></h1><span id="total"></span>
+    <div class="toolbar"><span id="total"></span>
       <div class="tools">
         <label class="sort">${icon('ArrowDownWideNarrow', 16)}<span id="sort-label"></span>${icon('ChevronDown', 13)}
         <select id="order" aria-label="排序方式"><option value="new">最新收藏</option><option value="old">最早收藏</option><option value="name">标题顺序</option></select></label>
@@ -162,7 +163,7 @@ export function shell() {
 export function navigation(items: Entry[], filter: Filter) {
   const nav = (f: Filter, glyph: Icon, color = '', count?: number) => {
     const active = filter.type === f.type && filter.name === f.name
-    return `<button class="nav-row ${active ? 'active' : ''}" data-action="navigate" data-type="${f.type}" data-name="${esc(f.name)}" ${active ? 'aria-current="page"' : ''}>
+    return `<button class="nav-row ${active ? 'active' : ''}" data-action="navigate" data-type="${f.type}" data-name="${esc(f.name)}" title="${esc(f.name)}" ${active ? 'aria-current="page"' : ''}>
     <span class="nav-icon ${color}">${icon(glyph, 18)}</span><span class="ellipsis">${esc(f.name)}</span>
     ${count ? `<small>${count}</small>` : ''}</button>`
   }
@@ -170,7 +171,12 @@ export function navigation(items: Entry[], filter: Filter) {
   const list = scopes
     .map((name, index) => {
       const f: Filter = { type: 'scope', name }
-      return nav(f, scopeIcons[index], '', items.filter((item) => matches(item, f)).length)
+      return nav(
+        f,
+        scopeIcons[index],
+        index === 1 ? 'favorites' : '',
+        items.filter((item) => matches(item, f)).length,
+      )
     })
     .join('')
   const counts = new Map<string, number>(),
@@ -206,7 +212,7 @@ export function addForm(first: boolean, prefs: Preferences) {
   return `<section class="add ${first ? 'welcome' : 'manual'}">
     ${
       first
-        ? `<img alt="" src="/hamster.svg" class="hero-art">
+        ? `<img alt="" src="/coast.webp" width="2098" height="749" class="hero-art">
       <h2>收藏你的第一个链接</h2><p>${hint}</p>`
         : `<div class="dialog-title"><h2>添加链接</h2>${close()}</div>`
     }

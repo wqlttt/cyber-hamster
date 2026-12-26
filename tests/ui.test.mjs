@@ -244,6 +244,52 @@ test('a transient read failure is retried without replacing an unrelated open de
   assert.equal(await page.evaluate(() => window.detail.isConnected), true)
 })
 
+test('horizontal cards, long metadata and view controls fit narrow and wide windows', async (t) => {
+  const page = await boot(t, { count: 150, platform: 'MacIntel' })
+  await page.evaluate(() => {
+    Object.assign(fixture.rows.get(150), {
+      title: '很长的标题'.repeat(18),
+      site: 'long-domain.example.org'.repeat(6),
+      category: '长分类名'.repeat(6),
+      tags: ['标签一'.repeat(8), 'long-tag'.repeat(5), '另一个标签'],
+      summary: '长总结'.repeat(80),
+    })
+    fixture.emit(150)
+  })
+  await page.waitForSelector('article[data-id="150"] .summary-preview')
+  for (const mode of ['grid', 'list']) {
+    await page.click('[data-action="' + mode + '"]')
+    for (const width of [780, 950, 1152, 1440]) {
+      await page.setViewportSize({ width, height: 560 })
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      )
+      const layout = await page.evaluate(() => {
+        const rect = (s) => document.querySelector(s).getBoundingClientRect()
+        const card = rect('article')
+        const results = document.querySelector('#results')
+        return {
+          sidebar: rect('#sidebar').width,
+          horizontal: rect('article .artwork').right <= rect('article h2').left,
+          contained: ['.info', '.actions', '.tag-line', '.summary-preview'].every((s) => {
+            const r = rect('article ' + s)
+            return (
+              r.left >= card.left && r.right <= card.right && r.top >= card.top && r.bottom <= card.bottom
+            )
+          }),
+          overflow: results.scrollWidth > results.clientWidth || rect('#top .new').right > innerWidth,
+          columns: getComputedStyle(document.querySelector('.result-items')).gridTemplateColumns.split(' ')
+            .length,
+        }
+      })
+      const context = JSON.stringify({ width, mode, layout })
+      assert.equal(layout.sidebar, width <= 970 ? 201 : 218, context)
+      assert.ok(layout.contained && layout.horizontal && !layout.overflow, context)
+      if (mode === 'grid' && width === 1152) assert.equal(layout.columns, 2)
+    }
+  }
+})
+
 test('5,000 items use a bounded DOM in both views, including resize, search and empty states', async (t) => {
   const page = await boot(t, { count: 5000 })
   for (const mode of ['grid', 'list']) {

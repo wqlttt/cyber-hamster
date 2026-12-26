@@ -55,7 +55,7 @@ dialog:has(.ai-pane) {
   border-radius: 8px;
   font-weight: 400;
   padding: 0 11px;
-  border: 1px solid #dcdce7;
+  border: 1px solid #d1dfec;
   margin-top: 6px;
   background: white;
 }
@@ -113,8 +113,8 @@ dialog:has(.ai-pane) {
   background: var(--soft);
 }
 .modes label:has(input:checked) {
-  border-color: #9a84f4;
-  background: #f7f5ff;
+  border-color: #4795ec;
+  background: #eef8ff;
 }
 .modes input {
   flex: none;
@@ -273,7 +273,7 @@ dialog:has(.ai-pane) {
 .summary-block {
   margin: 13px 0;
   padding: 12px 14px;
-  background: #f7f6fd;
+  background: #eef6ff;
   border-radius: 10px;
   overflow-wrap: anywhere;
 }
@@ -284,9 +284,9 @@ dialog:has(.ai-pane) {
   gap: 10px;
   margin: 13px 0;
   padding: 12px;
-  border: 1px solid #e3def7;
+  border: 1px solid #d3e6fa;
   border-radius: 12px;
-  background: #fbfaff;
+  background: #f6fbff;
 }
 .video-ai-mark {
   width: 34px;
@@ -333,7 +333,7 @@ dialog:has(.ai-pane) {
 .video-ai-result {
   margin: 2px 0 0;
   padding-top: 10px;
-  border-top: 1px solid #e8e4f5;
+  border-top: 1px solid #dae9f7;
   line-height: 1.65;
   user-select: text;
 }
@@ -382,9 +382,6 @@ dialog:has(.ai-pane) {
   display: block;
   margin-top: 5px;
 }
-.grid article:has(.summary-preview) h2 {
-  min-height: 0;
-}
 .summary-preview {
   color: var(--sub);
   font-size: 13px;
@@ -392,16 +389,13 @@ dialog:has(.ai-pane) {
   overflow: hidden;
   overflow-wrap: anywhere;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
 }
 .summary-preview .icon {
   display: inline-block;
   margin-right: 5px;
   vertical-align: -2px;
-}
-.list .summary-preview {
-  -webkit-line-clamp: 1;
 }
 @media (max-height: 650px) {
   dialog:has(.ai-pane) {

@@ -3,7 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    paths-ignore: ['docs/**', '**/*.md']
+    paths-ignore: ['docs/**', '**/*.md', '.impeccable/design.json']
   workflow_dispatch:
 
 permissions:
@@ -38,7 +38,9 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           npm run build -- --target universal-apple-darwin
-          lipo dist/CyberHamster.app/Contents/MacOS/cyber-hamster -verify_arch arm64 x86_64
+          for arch in arm64 x86_64; do
+            lipo dist/CyberHamster.app/Contents/MacOS/cyber-hamster -verify_arch "$arch"
+          done
           mkdir -p release
           ditto -c -k --keepParent dist/CyberHamster.app release/CyberHamster-macOS-universal.zip
       - name: Build the Windows app
