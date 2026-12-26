@@ -38,7 +38,7 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           npm run build -- --target universal-apple-darwin
-          lipo -verify_arch arm64 x86_64 dist/CyberHamster.app/Contents/MacOS/cyber-hamster
+          lipo dist/CyberHamster.app/Contents/MacOS/cyber-hamster -verify_arch arm64 x86_64
           mkdir -p release
           ditto -c -k --keepParent dist/CyberHamster.app release/CyberHamster-macOS-universal.zip
       - name: Build the Windows app
@@ -53,29 +53,8 @@ jobs:
           $setup = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Installation failed ($($setup.ExitCode))" }
           $exe = Join-Path $env:LOCALAPPDATA 'CyberHamster\cyber-hamster.exe'
-          $app = Start-Process -FilePath $exe -PassThru
-          $db = Join-Path $env:LOCALAPPDATA 'app.cyberhamster.desktop\library.sqlite3'
-          function Wait-HamsterWindow([bool]$Visible) {
-            for ($attempt = 0; $attempt -lt 100; $attempt++) {
-              Start-Sleep -Milliseconds 200
-              $app.Refresh()
-              if ($app.HasExited) { throw 'App exited unexpectedly' }
-              if ((Test-Path -LiteralPath $db) -and (($app.MainWindowHandle -ne [IntPtr]::Zero) -eq $Visible)) { return }
-            }
-            throw "Window did not reach expected visibility ($Visible)"
-          }
-          try {
-            Wait-HamsterWindow $true
-            if (-not $app.CloseMainWindow()) { throw 'Cannot request window close' }
-            Wait-HamsterWindow $false
-            $another = Start-Process -FilePath $exe -PassThru
-            if (-not $another.WaitForExit(20000) -or $another.ExitCode -ne 0) {
-              throw 'Second instance did not exit cleanly'
-            }
-            Wait-HamsterWindow $true
-          } finally {
-            if (-not $app.HasExited) { Stop-Process -InputObject $app }
-          }
+          ./scripts/smoke-windows.ps1 -Executable $exe
+          ./scripts/smoke-windows.ps1 -Executable (Resolve-Path 'dist/CyberHamster.exe').Path
           New-Item -ItemType Directory -Path release -Force | Out-Null
           Copy-Item $installer.FullName 'release/CyberHamster-Windows-x64-Setup.exe'
           $files = @('dist/CyberHamster.exe')
