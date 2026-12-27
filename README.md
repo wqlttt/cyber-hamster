@@ -2,28 +2,29 @@
 
 # 赛博仓鼠 · CyberHamster
 
-复制链接，点一下收藏。网页链接、视频文案、标签和笔记保存在本机，可以按关键词、星标和分类找回来。基础功能无需账号或密钥，支持 Windows 和 macOS。
+复制链接，点一下收藏。也可以一次导入浏览器书签和 Markdown 表格，把它们拖进收藏集，用关键词或拼音找回来。收藏库保存在本机，基础功能无需账号或密钥，支持 Windows 和 macOS。
 
-**[官网](https://wqlttt.github.io/cyber-hamster/)** · [v0.4.0 发布说明](https://github.com/wqlttt/cyber-hamster/releases/tag/v0.4.0) · [所有版本](https://github.com/wqlttt/cyber-hamster/releases) · [反馈问题](https://github.com/wqlttt/cyber-hamster/issues)
+**[官网](https://wqlttt.github.io/cyber-hamster/)** · [v0.6.0 发布说明](https://github.com/wqlttt/cyber-hamster/releases/tag/v0.6.0) · [所有版本](https://github.com/wqlttt/cyber-hamster/releases) · [反馈问题](https://github.com/wqlttt/cyber-hamster/issues)
 
 ## 下载
 
 | 平台 | 直接下载 | 安装方式 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [安装包 · EXE](https://github.com/wqlttt/cyber-hamster/releases/download/v0.4.0/CyberHamster-Windows-x64-Setup.exe) | 按提示为当前用户安装，推荐使用 |
-| Windows 10 / 11 x64 | [免安装版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.4.0/CyberHamster-Windows-x64-Portable.zip) | 完整解压后运行 `CyberHamster.exe` |
-| macOS 12 或更高版本 | [通用版 · DMG（推荐）](https://github.com/wqlttt/cyber-hamster/releases/download/v0.4.0/CyberHamster-macOS-universal.dmg) | 打开 DMG，把 `CyberHamster` 拖入「应用程序」，支持 Apple 芯片和 Intel |
-| macOS 12 或更高版本 | [通用版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.4.0/CyberHamster-macOS-universal.zip) | 解压后把 `CyberHamster.app` 拖入「应用程序」，与 DMG 内的 App 相同 |
+| Windows 10 / 11 x64 | [安装包 · EXE](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-Windows-x64-Setup.exe) | 按提示为当前用户安装，推荐使用 |
+| Windows 10 / 11 x64 | [免安装版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-Windows-x64-Portable.zip) | 完整解压后运行 `CyberHamster.exe` |
+| macOS 12 或更高版本 | [通用版 · DMG（推荐）](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-macOS-universal.dmg) | 打开 DMG，把 `CyberHamster` 拖入「应用程序」，支持 Apple 芯片和 Intel |
+| macOS 12 或更高版本 | [通用版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-macOS-universal.zip) | 解压后把 `CyberHamster.app` 拖入「应用程序」，与 DMG 内的 App 相同 |
 
-Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中文和英文，应用界面为简体中文。Windows 版未签名，macOS 版使用临时签名，未经 Apple 公证。系统可能提示未知发布者或阻止打开。[下载 SHA-256 校验文件](https://github.com/wqlttt/cyber-hamster/releases/download/v0.4.0/SHA256SUMS.txt)
+Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中文和英文，应用界面为简体中文。Windows 版未签名，macOS 版使用临时签名，未经 Apple 公证。系统可能提示未知发布者或阻止打开。[下载 SHA-256 校验文件](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/SHA256SUMS.txt)
 
 [![赛博仓鼠卡片视图，使用演示数据](docs/collection.webp)](https://wqlttt.github.io/cyber-hamster/)
 
 ## 开始使用
 
 1. 默认开启「剪贴板提醒」和「联网解析」，可以分别关闭。复制一个公开 HTTP 或 HTTPS 网址，或一段抖音作品分享文本。右上角会出现提醒，点击「收藏」才会写入收藏库，忽略或等约 16 秒即可跳过。重复网址通常不再提醒，能补齐视频文案时会再次提示。
-2. 手动添加时可以粘贴含单个链接的分享文本。下方会预览将保存的网址。检测到多个目标会提示拆开粘贴。首次打开时，点「维基百科」可预填示例并预览分类。
-3. 搜索支持标题、站点、网址、描述、总结、标签、笔记和视频文案。点卡片打开详情，编辑标题、分类、标签、文案及笔记，或重新解析。输入新的分类名称后，可以从侧栏找到它。
+2. 在主窗口粘贴单条链接可以预览网址。粘贴多条链接或 Markdown 表格会打开导入预览。也可以点「添加链接 → 批量导入」，选择浏览器导出的书签 HTML 或文本文件。
+3. 点卡片打开详情，编辑标题、分类、标签、文案及笔记，或重新解析。在左侧新建收藏集，把属于同一项目的链接拖进去。
+4. 想找回收藏时，可以搜标题、站点、网址、描述、总结、标签、笔记和视频文案。标题、站点、分类、标签和视频作者还支持全拼或首字母，例如输入 `wjbk` 查找「维基百科」。
 
 | 操作 | macOS | Windows |
 | --- | --- | --- |
@@ -31,10 +32,25 @@ Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中
 | 搜索 | ⌘K 或 ⌘F | Ctrl+K 或 Ctrl+F |
 | 设置 | ⌘, | Ctrl+, |
 | 粘贴 | ⌘V | Ctrl+V |
+| 多选时选中全部筛选结果 | ⌘A | Ctrl+A |
+| 退出多选 | Esc | Esc |
 | 恢复已关闭的主窗口 | 点 Dock 图标 | 单击系统托盘图标，或再次启动程序 |
 | 完全退出 | ⌘Q | 右键单击托盘图标，选择「完全退出」 |
 
 关闭主窗口后仍在后台运行。收藏只保存在本机，暂不提供跨设备同步。
+
+## 批量整理
+
+- **批量导入**支持粘贴多条网址，也支持 HTML、TXT、MD 和 TSV 文件（最多 8 MiB）。每批最多 2,000 条。Markdown 表格中的名称可用作标题，说明会存入笔记。在预览里选择条目和目标收藏集，已有网址会跳过。默认仅保存到本机，可以勾选联网补全网页信息和封面。批量导入不会自动调用 AI。
+- **收藏集**最多嵌套 6 层，可以拖动调整层级。选中一条或多条收藏，拖到侧栏的收藏集或分类即可归组。点「多选」也能批量移动、改分类、增删或替换标签，以及加星或取消星标。
+- **检查重复或失效链接**时，点工具栏的「…」或打开「设置 → 数据管理」。选择「查看疑似重复」，可核对忽略常见跟踪参数后相同的链接。手动运行「检查链接」会访问所选网址，仅将返回 404 或 410 的页面标为疑似失效。登录限制和网络异常会分开显示。两项检查都不会自动删除收藏。
+- 误删后可立即**撤销**，或在「数据管理 → 回收站」中恢复收藏、笔记、总结和封面。清空回收站后无法撤销。
+
+## 备份与恢复
+
+在「设置 → 数据管理 → 备份与恢复」导出 JSON，可在另一台电脑导入。备份包含收藏、收藏集、笔记、封面和 AI 总结，不含回收站、模型服务设置及 API Key。文件为明文，大小上限 256 MiB，请妥善保管。如需回到浏览器，可单独导出包含标题和网址的 HTML 书签。
+
+导入时默认合并，已存在的网址保留本机版本。也可以确认替换整个收藏库，应用会先备份现有收藏库，保留最近 3 份还原前备份。开启「自动备份到本机」后，应用运行时每隔 24 小时为非空收藏库备份一次，保留最近 7 份。关闭开关会保留已有文件。
 
 ## 收藏抖音视频
 
@@ -75,9 +91,15 @@ Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中
 
 模型请求应用代读时，只有已授权的模式会回传内容。应用只处理与当前收藏网址匹配的单个读取请求，最多回传一次，拒绝额外工具和其他网址。未允许自动发送正文时，可在网页读取失败后点「改用本机提取正文」单次重试。认证失败、限流、模型拒绝或输出被截断时，不自动更换读取方式重试。重试可能再次计费。
 
-升级后保留已有服务的读取方式和授权，旧服务默认继续使用非流式。要改为智能总结，进入「AI 配置」编辑对应服务。「收藏后自动总结」默认关闭，只用于开启后确认的新收藏。切换服务、修改当前服务的地址、读取方式或自动正文回退选项后，需要重新开启。
+升级后保留已有服务的读取方式、响应设置和授权。要改为智能总结，进入「AI 配置」编辑对应服务。「收藏后自动总结」默认关闭，只用于开启后确认的新收藏。切换服务、修改当前服务的地址、读取方式或自动正文回退选项后，需要重新开启。
 
-关闭「联网解析」会取消等待中和进行中的解析、封面与总结任务。已经发出的请求无法撤回。生成失败或流式回复中断会保留原收藏和上次成功的总结。总结与网页描述分别保存。
+关闭「联网解析」会取消等待中和进行中的解析、封面、总结与整理任务。已经发出的请求无法撤回。生成失败或流式回复中断会保留原收藏和上次成功的总结。总结与网页描述分别保存。
+
+### AI 整理和批量任务
+
+- 收藏详情中的「AI 整理」会给出标题、分类和标签建议。逐项对照原文，勾选后再应用。网页整理只发送标题、来源和简介，视频只发送文案。
+- 「多选 → 更多」可以批量总结或整理。默认跳过已有的成功总结，可以勾选重新生成。批量整理会直接应用建议，跳过手动改过的字段。两种任务均需确认，最多同时处理 2 条。可以停止后续任务，在「数据管理 → AI 失败项」中查看并重试。
+- 「AI 配置」里的「收藏后自动整理」与自动总结可以分别开启。自动整理同样保留手动编辑，每条会额外请求一次模型，可能计费。
 
 ### 用 cURL 单独测试
 
@@ -100,9 +122,10 @@ CH_BASE_URL='https://api.example.com' ./examples/summarize.sh
 
 - 剪贴板提醒只处理开启后新复制的独立网址和可识别的抖音作品分享文本，跳过标记为敏感、临时或文件的剪贴板项目。macOS 15.4 及以上对普通文本先使用系统的链接模式检测。Windows 根据剪贴板序列号检查变化，读取有限长度的 Unicode 文本，忽略文件列表和带有排除监控或禁止历史记录等标记的内容。关闭提醒后停止检查剪贴板。
 - 收藏网址按原意保留查询参数和锚点。联网解析会请求目标站点、重定向地址和预览图来源，私密分享链接请谨慎保存。
-- 标题、链接、笔记、分类、标签、偏好与缩略图保存在 `library.sqlite3`。macOS 数据目录为 `~/Library/Application Support/app.cyberhamster.desktop/`，Windows 为 `%LOCALAPPDATA%\app.cyberhamster.desktop\`。数据库没有额外加密。备份前先完全退出应用，再复制整个目录。
+- 标题、链接、笔记、分类、标签、偏好与缩略图保存在 `library.sqlite3`。macOS 数据目录为 `~/Library/Application Support/app.cyberhamster.desktop/`，Windows 为 `%LOCALAPPDATA%\app.cyberhamster.desktop\`。数据库没有额外加密。使用应用内的 JSON 备份无需退出。手动复制整个数据目录前，请先完全退出应用。
 - 调试版使用数据目录内的 `development` 子目录。以前调试版与正式版共用的数据留在原目录，不会自动搬迁。每个目录只允许一个实例写入。
-- 总结、生成依据和模型名称保存在收藏库里，完整的提取正文不单独存储。服务配置和自定义提示保存在同一目录的 `profiles.sqlite3`，API Key 默认只保存在应用运行期间的内存中，不写入数据库，退出应用后需要重新填写。编辑时留空可沿用本次运行中的 Key，更换请求地址后需重新填写。删除服务会清除当前运行中的 Key 并保留已生成的总结。
+- 总结、生成依据和模型名称保存在收藏库里，完整的提取正文不单独存储。模型服务配置和自定义提示保存在同一目录的 `profiles.sqlite3`。
+- API Key 默认只在本次运行的内存中保留，完全退出后需要重新填写。在「AI 配置」中编辑对应服务，可选择将 Key 保存到 macOS 钥匙串或 Windows 凭据管理器。Key 不写入 SQLite 或收藏备份，更换服务请求地址后需要重新填写。
 - 完全相同的规范化网址只存一份。编辑表单只提交改动的字段。重新解析会保留手动改过的标题、分类、标签、文案及封面。后台写入失败可在详情中查看并重试。
 
 ## 开发与测试
@@ -125,8 +148,8 @@ npm run test:ui
 npm run build
 ```
 
-- `npm test` 运行 Rust 和前端逻辑测试。模拟 AI 网关需要在本机回环地址监听，不使用真实服务或密钥。可选的 `cargo test --workspace --locked -- --ignored --test-threads=1` 会串行测试 macOS 临时剪贴板和维基百科、GitHub、Figma 的公开网页及预览图。外站响应速度和访问限制会影响结果。
-- `npm run test:ui` 使用 Playwright 在独立浏览器里测试打包后的界面。测试模拟 Tauri 通信，含 5,000 条收藏、启动期间更新、编辑冲突、封面刷新、密钥状态和剪贴板弹窗。设置 `UI_ENGINE=webkit` 可改用已安装的 WebKit。
+- `npm test` 运行 Rust 和前端逻辑测试。模拟 AI 网关需要在本机回环地址监听，不使用真实服务或密钥。可选的 `cargo test --workspace --locked -- --ignored --test-threads=1` 会串行测试 macOS 临时剪贴板和维基百科、GitHub、Figma 和 Designeer 的公开网页及预览图。外站响应速度和访问限制会影响结果。
+- `npm run test:ui` 使用 Playwright 在独立浏览器里测试打包后的界面。测试模拟 Tauri 通信，含 5,000 条收藏、启动期间更新、编辑冲突、批量导入、拖放与多选、备份和恢复、AI 任务、密钥状态及剪贴板弹窗。设置 `UI_ENGINE=webkit` 可改用已安装的 WebKit。
 - `npm run build` 在 macOS 生成 `dist/CyberHamster.app` 并验证临时签名，未作 Apple 公证。Windows 生成当前用户安装包 `dist/CyberHamster_*_x64-setup.exe`（x64 构建）和免安装的 `dist/CyberHamster.exe`。如果还生成了 `WebView2Loader.dll`，直接运行时请把它与程序放在同一目录。Windows 默认不签名。参考 [Tauri Windows 安装程序](https://v2.tauri.app/distribute/windows-installer/)。
 - `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 [Desktop checks](.github/workflows/desktop.yml) 在 macOS 和 Windows 上执行检查。Windows 会分别验证安装版与免安装版的主窗口隐藏和再次启动恢复。`main` 的代码变更及手动触发的构建会保留 7 天下载包，macOS 同时提供通用版 DMG 和 ZIP，Windows 包括安装包和免安装版。
 
