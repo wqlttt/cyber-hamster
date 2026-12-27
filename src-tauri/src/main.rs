@@ -2,6 +2,7 @@
 
 mod ai;
 mod clipboard;
+mod desktop;
 mod messages;
 mod profiles;
 mod store;
@@ -15,6 +16,13 @@ use std::io::Cursor;
 use store::{Added, Bookmark, Edits, Library, Preferences, Result};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tokio::sync::Semaphore;
+
+fn main_only(window: &WebviewWindow) -> Result<()> {
+    if window.label() != "main" {
+        return Err("请在收藏主窗口中操作".into());
+    }
+    Ok(())
+}
 
 fn is_saved(app: &AppHandle, item: &Metadata) -> bool {
     app.state::<Library>().already_saved(item).unwrap_or(false)
@@ -71,6 +79,7 @@ fn enrich_later(
     task: store::Task,
     url: String,
     job: Option<(ai::Job, store::Task)>,
+    organization: Option<(ai::Job, store::Task)>,
 ) {
     tauri::async_runtime::spawn(async move {
         let db = app.state::<Library>();
@@ -104,11 +113,17 @@ fn enrich_later(
                 if let Some((job, summary)) = job {
                     ai::enqueue(app.clone(), url, job, summary, text);
                 }
+                if let Some((job, task)) = organization {
+                    tauri::async_runtime::spawn(ai::organize(app.clone(), job, task, true, true));
+                }
                 if let Some((src, cover_task)) = cover {
                     fetch_cover(app.clone(), src, cover_task);
                 }
             }
             Err(error) => {
+                if let Some((_, task)) = organization {
+                    let _ = db.finish_organize(&task, Err(error.clone()), true);
+                }
                 if let Some((_, summary)) = job {
                     let _ = db.finish_summary(&summary, "", Err(error.into()));
                 }
@@ -171,6 +186,7 @@ async fn save_link(
     db: State<'_, Library>,
     url: String,
     share: Option<String>,
+    folder: Option<i64>,
 ) -> Result<Added> {
     let mut data = inspect_link(url, share)?;
     let candidate = clipboard::current(&app).filter(|item| item.url == data.url);
@@ -178,13 +194,25 @@ async fn save_link(
     if window.label() == "clip" {
         data = candidate.ok_or("剪贴板链接已更换")?;
     }
-    let mut result = db.add(data, true)?;
+    let folder = if window.label() == "main" {
+        folder
+    } else {
+        None
+    };
+    let mut result = db.add_in(data, true, folder)?;
     if active {
         clipboard::dismiss(&app)
     }
     if let Some(task) = result.page.take() {
         let job = ai::new_bookmark(&app, &result.item, &task);
-        enrich_later(app.clone(), task, result.item.data.url.clone(), job);
+        let organization = ai::new_organization(&app, result.item.id, &task);
+        enrich_later(
+            app.clone(),
+            task,
+            result.item.data.url.clone(),
+            job,
+            organization,
+        );
     }
     notify(&app, result.item.id);
     Ok(result)
@@ -194,7 +222,7 @@ async fn save_link(
 fn retry(app: AppHandle, db: State<Library>, id: i64) -> Result<()> {
     let (url, task) = db.retry(id)?;
     notify(&app, id);
-    enrich_later(app, task, url, None);
+    enrich_later(app, task, url, None, None);
     Ok(())
 }
 
@@ -310,6 +338,7 @@ fn main() {
             let prefs = db.preferences()?;
             app.manage(db);
             app.manage(profiles::Profiles::open(&dir.join("profiles.sqlite3"))?);
+            desktop::start(app.handle().clone(), dir.join("backups"));
             clipboard::start(app.handle().clone(), prefs.monitor);
             // Both webviews invoke commands on load. Register their state first,
             // and don't expose a partially initialized window to the user.
@@ -346,6 +375,22 @@ fn main() {
             ai::ai_test,
             ai::ai_automatic,
             ai::summarize_link,
+            ai::ai_organize_auto,
+            ai::organize_link,
+            desktop::collections,
+            desktop::set_collection,
+            desktop::drop_collection,
+            desktop::batch_edit,
+            desktop::trash,
+            desktop::restore_deleted,
+            desktop::preview_links,
+            desktop::save_batch,
+            desktop::check_link,
+            desktop::list_backups,
+            desktop::set_daily,
+            desktop::export_backup,
+            desktop::preview_backup,
+            desktop::apply_backup,
             preferences,
             configure,
             candidate,

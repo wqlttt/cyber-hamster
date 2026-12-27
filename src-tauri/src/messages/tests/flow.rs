@@ -247,3 +247,49 @@ async fn capability_probes_verify_returned_nonce_and_actual_transport() {
     assert!(probe::run(&p, KEY, Probe::Basic).await.is_err());
     h.join().unwrap();
 }
+
+#[tokio::test]
+async fn organization_only_sends_display_metadata_or_caption_over_json_and_sse() {
+    for stream in [false, true] {
+        for video in [false, true] {
+            let (mut provider, socket) = relay();
+            provider.stream = stream;
+            let handle = thread::spawn(move || {
+                respond_with(&socket, 200, |_| {
+                    wire(
+                        stream,
+                        done(
+                            r#"{"title":"整理收藏","category":"实用工具","tags":["开源","开源","仓鼠"]}"#,
+                        ),
+                    )
+                })
+            });
+            let mut meta =
+                hamster_extract::identify("https://example.org/private?token=do-not-forward")
+                    .unwrap();
+            meta.image = Some("https://image.test/secret".into());
+            meta.title = "资料标题".into();
+            meta.description = "公开介绍文本".into();
+            if video {
+                meta.video = Some(hamster_extract::VideoInfo {
+                    caption: Some("视频演示文案".into()),
+                    author: Some("作者名字".into()),
+                    from_share: true,
+                });
+            }
+            let result = organize::suggest(&provider, KEY, &meta).await.unwrap();
+            let body = handle.join().unwrap().1;
+            assert_eq!(body["stream"], stream);
+            assert_eq!(result.tags, ["开源", "仓鼠"]);
+            assert_eq!(result.title, "整理收藏");
+            assert!(body.get("tools").is_none());
+            let text = body.to_string();
+            for value in [KEY, "do-not-forward", "image.test", "作者名字"] {
+                assert!(!text.contains(value));
+            }
+            assert_eq!(text.contains("资料标题"), !video);
+            assert_eq!(text.contains("公开介绍文本"), !video);
+            assert_eq!(text.contains("视频演示文案"), video);
+        }
+    }
+}

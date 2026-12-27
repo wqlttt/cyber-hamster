@@ -29,6 +29,8 @@ async function boot(t, options = {}) {
   await page.addInitScript(
     ({
       count = 1,
+      folders = [],
+      existingKey = false,
       platform = 'Win32',
       needsKey = false,
       video = false,
@@ -49,6 +51,8 @@ async function boot(t, options = {}) {
         mode: 'web_fetch',
         prompt: '',
         needs_key: needsKey,
+        use_keychain: existingKey,
+        has_keychain: existingKey,
       }
       const settings = { active: profile.id, profiles: [profile], automatic: false }
       const make = (id) => ({
@@ -79,7 +83,9 @@ async function boot(t, options = {}) {
       const handlers = {}
       const calls = []
       const emit = (id) => handlers['library-changed']({ event: 'library-changed', payload: id })
-      window.fixture = { rows, calls, emit, make }
+      const removed = new Map()
+      const backups = { enabled: false, files: [] }
+      window.fixture = { rows, calls, emit, make, folders, removed, backups }
       window.__TAURI_INTERNALS__ = {
         transformCallback(fn) {
           return callbacks.push(fn) - 1
@@ -93,6 +99,96 @@ async function boot(t, options = {}) {
               return args.handler
             case 'configure':
               return window.fixture.onConfigure?.()
+            case 'collections':
+              return structuredClone(folders)
+            case 'set_collection': {
+              const id = args.id || folders.length + 1
+              const f = { ...args, id }
+              if (!args.id) folders.push(f)
+              else
+                Object.assign(
+                  folders.find((f) => f.id === id),
+                  f,
+                )
+              return id
+            }
+            case 'drop_collection':
+              folders.splice(
+                folders.findIndex((f) => f.id === args.id),
+                1,
+              )
+              for (const item of rows.values()) if (item.collection_id === args.id) item.collection_id = null
+              return
+            case 'batch_edit':
+              for (const id of args.ids) {
+                const item = rows.get(id)
+                const op = args.operation
+                if (op.kind === 'category') item.category = op.name
+                if (op.kind === 'star') item.starred = op.value
+                if (op.kind === 'collection') item.collection_id = op.id
+                if (op.kind === 'tags') item.tags = op.tags
+                if (op.kind === 'delete') {
+                  removed.set(id, item)
+                  rows.delete(id)
+                }
+              }
+              return
+            case 'trash':
+              return [...removed.values()].map((r) => ({ ...r, deleted: 1700000000 }))
+            case 'restore_deleted':
+              for (const id of args.ids) {
+                if (!args.purge) rows.set(id, removed.get(id))
+                removed.delete(id)
+              }
+              return args.ids.length
+            case 'list_backups':
+              return structuredClone(backups)
+            case 'set_daily':
+              backups.enabled = args.enabled
+              return
+            case 'export_backup':
+              return true
+            case 'preview_backup':
+              return { token: 'selected-backup', links: 12, collections: 3, created: 1700000000 }
+            case 'apply_backup':
+              return args.mode === 'discard' ? 0 : 12
+            case 'preview_links': {
+              const known = new Set(Array.from(rows.values(), (r) => r.url))
+              const seen = new Set()
+              const input = args.html
+                ? [{ url: 'https://import.example/', title: 'HTML 书签', note: '' }]
+                : args.drafts
+              return input.map((d) => {
+                const issue = known.has(d.url) ? '已收藏' : seen.has(d.url) ? '本次重复' : null
+                seen.add(d.url)
+                return { ...d, category: '开发技术', issue }
+              })
+            }
+            case 'save_batch':
+              return args.drafts.map((d) => {
+                const id = rows.size + 1
+                rows.set(id, { ...make(id), ...d, collection_id: args.folder })
+                return id
+              })
+            case 'check_link':
+              row.health = args.id % 2 === 0 ? 'gone' : 'restricted'
+              row.checked_at = 1700000000
+              return row.health
+            case 'organize_link': {
+              const result = { title: '清晰的新标题', category: '开发技术', tags: ['开源', '仓鼠'] }
+              if (args.apply) Object.assign(row, result)
+              return result
+            }
+            case 'ai_automatic':
+              settings.automatic = args.value
+              return structuredClone(settings)
+            case 'ai_organize_auto':
+              settings.organize = args.value
+              return structuredClone(settings)
+            case 'ai_delete':
+              settings.profiles = []
+              settings.active = null
+              return structuredClone(settings)
             case 'preferences':
               return { online: true, monitor: true }
             case 'ai_settings':
@@ -101,7 +197,11 @@ async function boot(t, options = {}) {
               if (window.fixture.onProbe) return window.fixture.onProbe(args)
               return { passed: true, detail: args.probe === 'web' ? '需应用代读' : '通过' }
             case 'ai_save':
-              Object.assign(profile, args.provider)
+              Object.assign(profile, args.provider, {
+                use_keychain: args.useKeychain,
+                has_keychain: args.useKeychain,
+                needs_key: false,
+              })
               return settings
             case 'library': {
               const result = structuredClone([...rows.values()])
@@ -120,12 +220,14 @@ async function boot(t, options = {}) {
               Object.assign(row, args.value)
               return
             case 'remove':
+              removed.set(row.id, row)
               rows.delete(args.id)
               return
             case 'star':
               row.starred = args.value
               return
             case 'summarize_link':
+              if (window.fixture.onSummary) return window.fixture.onSummary(args)
               row.summary_can_retry_text = false
               row.summary_error = '正文总结失败。模型服务暂停了回复，请稍后重试。'
               return
@@ -520,4 +622,330 @@ test('clipboard preview hides query strings and never fetches the candidate', as
     'candidate',
     'dismiss',
   ])
+})
+
+const act = (p, name) =>
+  p
+    .locator('[data-action="' + name + '"]:visible')
+    .first()
+    .click()
+const uiCalls = (p, cmd) =>
+  p.evaluate((command) => fixture.calls.filter((c) => c.cmd === command).map((c) => c.args), cmd)
+const folders = [
+  { id: 1, name: '项目', parent: null },
+  { id: 2, name: '资料', parent: 1 },
+]
+const paste = (p, text) =>
+  p.evaluate((content) => {
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { getData: () => content, files: [] } })
+    document.activeElement.dispatchEvent(event)
+  }, text)
+
+test('preview a Markdown table, skip known links and import only checked rows without launching AI', async (t) => {
+  const p = await boot(t, { folders })
+  await p.setViewportSize({ width: 780, height: 560 })
+  await act(p, 'add')
+  await paste(
+    p,
+    '| Graphify | [GitHub](https://github.com/safishamsi/graphify) | 代码知识图谱 |\nhttps://example.com/1\nhttps://www.apple.com/\nhttps://www.apple.com/',
+  )
+  await p.waitForSelector('#lib-preview-form')
+  assert.equal(await p.locator('.import-row.skip').count(), 2)
+  assert.equal(await p.locator('.import-row input:checked').count(), 2)
+  assert.equal((await uiCalls(p, 'save_batch')).length, 0)
+  await p.uncheck('[data-row="2"]')
+  await p.selectOption('#lib-preview-form [name=folder]', '2')
+  await p.click('#lib-preview-form .primary')
+  await p.waitForSelector('article[data-id="2"]')
+  assert.deepEqual(await uiCalls(p, 'save_batch'), [
+    {
+      drafts: [{ title: 'Graphify', url: 'https://github.com/safishamsi/graphify', note: '代码知识图谱' }],
+      folder: 2,
+      readPages: false,
+    },
+  ])
+  assert.equal((await uiCalls(p, 'summarize_link')).length, 0)
+  assert.equal((await uiCalls(p, 'organize_link')).length, 0)
+  await p.click('[data-folder="1"] .nav-row')
+  assert.equal(await p.locator('article').count(), 1)
+  await p.fill('#search', 'graphfy')
+  assert.equal(await p.locator('article').count(), 1)
+  await p.click('article .hit')
+  assert.match(await p.textContent('#modal'), /项目 \/ 资料/)
+})
+test('large previews preserve individual choices across pages and browser HTML uses the local preview', async (t) => {
+  const p = await boot(t, { count: 0 })
+  await paste(p, Array.from({ length: 71 }, (_, i) => 'https://example.org/' + i).join('\n'))
+  await p.waitForSelector('#lib-preview-form')
+  await p.uncheck('#pick-all')
+  await p.check('[data-row="0"]')
+  await act(p, 'lib-next')
+  await p.check('[data-row="64"]')
+  await act(p, 'lib-prev')
+  assert.equal(await p.isChecked('[data-row="0"]'), true)
+  assert.match(await p.textContent('#picked-count'), /2 条/)
+  await p.click('#lib-preview-form .primary')
+  await p.waitForSelector('article')
+  assert.equal(await p.locator('article').count(), 2)
+  await act(p, 'add')
+  await act(p, 'lib-import')
+  const chooser = p.waitForEvent('filechooser')
+  await act(p, 'lib-pick-file')
+  await (
+    await chooser
+  ).setFiles({
+    name: 'favorites.html',
+    mimeType: 'text/html',
+    buffer: Buffer.from('<A HREF="https://import.example/">HTML 书签</A>'),
+  })
+  await p.waitForSelector('#lib-preview-form')
+  assert.match(await p.textContent('.import-row'), /HTML 书签/)
+  assert.match((await uiCalls(p, 'preview_links')).at(-1).html, /import.example/)
+  await p.keyboard.press('Escape')
+  assert.equal((await uiCalls(p, 'save_batch')).length, 1)
+})
+
+test('nested collections, drag moves and removal keep bookmarks in the library', async (t) => {
+  const p = await boot(t, { count: 3, folders })
+  await p.click('.folder-heading [data-action=lib-new]')
+  await p.fill('#lib-folder-form [name=name]', '比赛')
+  await p.selectOption('#lib-folder-form [name=parent]', '1')
+  await p.click('#lib-folder-form .primary')
+  await p.waitForSelector('.collection-row[data-folder="3"]')
+  await p.dragAndDrop('article[data-id="2"] .hit', '[data-folder="3"] .nav-row')
+  await p.waitForFunction(() => fixture.rows.get(2).collection_id === 3)
+  assert.deepEqual(await uiCalls(p, 'batch_edit'), [{ ids: [2], operation: { kind: 'collection', id: 3 } }])
+  await p.click('[data-folder="3"] .nav-row')
+  await p.waitForFunction(() => document.querySelectorAll('article').length === 1)
+  await p.click('[data-folder="3"] .edit-folder')
+  await act(p, 'lib-drop')
+  await act(p, 'lib-drop-confirm')
+  await p.waitForFunction(() => document.querySelectorAll('article').length === 3)
+  assert.equal(await p.evaluate(() => fixture.rows.get(2).collection_id), null)
+  assert.equal(await p.evaluate(() => fixture.rows.size), 3)
+})
+
+test('selection persists across virtual scrolling, only the filtered set is changed, and undo restores all', async (t) => {
+  const p = await boot(t, { count: 327 })
+  await p.setViewportSize({ width: 780, height: 560 })
+  await act(p, 'lib-select')
+  await p.click('article[data-id="327"] .hit')
+  await p.locator('#results').evaluate((el) => (el.scrollTop = el.scrollHeight))
+  await p.click('article[data-id="1"] .hit')
+  assert.match(await p.textContent('#selection'), /已选 2/)
+  await act(p, 'lib-tags')
+  await p.fill('#lib-batch-form input', '仓鼠，灵感')
+  await p.click('#lib-batch-form .primary')
+  await p.waitForFunction(() => fixture.rows.get(1).tags[0] === '仓鼠')
+  await p.waitForSelector('#modal', { state: 'hidden' })
+  await p.fill('#search', 'cs')
+  await p.waitForFunction(() => document.querySelectorAll('article').length === 2)
+  await act(p, 'lib-select')
+  await p.keyboard.press('Control+a')
+  await act(p, 'lib-category')
+  await p.fill('#lib-batch-form input', '灵感库')
+  await p.click('#lib-batch-form .primary')
+  await p.waitForFunction(() => fixture.rows.get(1).category === '灵感库')
+  const args = await uiCalls(p, 'batch_edit')
+  assert.deepEqual(args[0].operation, { kind: 'tags', mode: 'add', tags: ['仓鼠', '灵感'] })
+  assert.deepEqual(args[1].ids, [327, 1])
+  await p.waitForSelector('#modal', { state: 'hidden' })
+  await act(p, 'lib-select')
+  await act(p, 'lib-all')
+  await act(p, 'lib-delete')
+  await p.click('#lib-batch-form .primary')
+  await p.waitForSelector('#toast.show [data-action=lib-undo]')
+  assert.equal(await p.evaluate(() => fixture.rows.size), 325)
+  await act(p, 'lib-undo')
+  await p.waitForFunction(() => fixture.rows.size === 327)
+  assert.deepEqual(await uiCalls(p, 'restore_deleted'), [{ ids: [327, 1], purge: false }])
+  await p.waitForSelector('article')
+  await act(p, 'lib-select')
+  await p.keyboard.press('Escape')
+  assert.ok(await p.isHidden('#selection'))
+})
+test('key persistence and organization require opt-in, connection probes use current storage', async (t) => {
+  const p = await boot(t, { platform: 'MacIntel' })
+  await act(p, 'configure-ai')
+  assert.equal(await p.getAttribute('[data-action=ai-organize-auto]', 'aria-checked'), 'false')
+  await act(p, 'ai-edit')
+  assert.ok(!(await p.isChecked('[name=useKeychain]')))
+  await p.check('[name=useKeychain]')
+  assert.match(await p.textContent('.vault-option'), /macOS 钥匙串/)
+  await act(p, 'ai-probe')
+  assert.equal((await uiCalls(p, 'ai_test'))[0].useKeychain, false)
+  await p.click('#provider-form [type=submit]')
+  await p.waitForSelector('.key-storage')
+  assert.equal((await uiCalls(p, 'ai_save'))[0].useKeychain, true)
+  await act(p, 'ai-organize-auto')
+  assert.equal(await p.getAttribute('[data-action=ai-organize-auto]', 'aria-checked'), 'true')
+  assert.equal(await p.getAttribute('[data-action=ai-auto]', 'aria-checked'), 'false')
+  await act(p, 'ai-probe')
+  assert.equal((await uiCalls(p, 'ai_test'))[1].useKeychain, true)
+  await act(p, 'ai-delete')
+  await act(p, 'ai-remove')
+  assert.deepEqual(await uiCalls(p, 'ai_delete'), [{ id: 'p', removeKeychain: true }])
+  const q = await boot(t, { existingKey: true })
+  await act(q, 'configure-ai')
+  await act(q, 'ai-edit')
+  assert.match(await q.textContent('.vault-option'), /Windows 凭据管理器/)
+  await q.uncheck('[name=useKeychain]')
+  assert.match(await q.textContent('.vault-hint'), /移除/)
+  await q.click('#provider-form [type=submit]')
+  assert.equal((await uiCalls(q, 'ai_save'))[0].useKeychain, false)
+})
+test('AI suggestions do not write until confirmed and users can keep the original title', async (t) => {
+  const p = await boot(t)
+  await p.click('article .hit')
+  await act(p, 'lib-suggest')
+  await act(p, 'lib-request')
+  await p.waitForSelector('#lib-apply-suggestion')
+  assert.deepEqual(await uiCalls(p, 'organize_link'), [{ id: 1, profileId: 'p', apply: false }])
+  assert.equal((await uiCalls(p, 'update')).length, 0)
+  await p.uncheck('[name=title]')
+  await p.click('#lib-apply-suggestion .primary')
+  await p.waitForFunction(() => fixture.rows.get(1).category === '开发技术')
+  assert.deepEqual(await uiCalls(p, 'update'), [
+    { id: 1, value: { category: '开发技术', tags: ['开源', '仓鼠'] } },
+  ])
+  assert.match(await p.textContent('article h2'), /示例链接/)
+})
+
+async function task(page, action) {
+  await act(page, 'lib-select')
+  await act(page, 'lib-all')
+  await act(page, 'lib-more')
+  await act(page, action)
+  await page.click('#lib-job-form .primary')
+}
+test('summary queue waits for completion, caps concurrency and retries only affected IDs', async (t) => {
+  const p = await boot(t, { count: 5 })
+  await p.evaluate(() => {
+    fixture.active = fixture.peak = 0
+    fixture.onSummary = async (args) => {
+      fixture.peak = Math.max(fixture.peak, ++fixture.active)
+      await new Promise((resolve) => setTimeout(resolve, 70))
+      fixture.active--
+      const row = fixture.rows.get(args.id)
+      if (args.id === 2 && !args.textOnce) {
+        row.summary_error = '无法读网页'
+        row.summary_can_retry_text = true
+        throw row.summary_error
+      }
+      row.summary = '已总结'
+      row.summary_error = null
+    }
+  })
+  await task(p, 'lib-summary')
+  await p.waitForSelector('[data-action=lib-report]')
+  assert.equal(await p.evaluate(() => fixture.peak), 2)
+  assert.equal((await uiCalls(p, 'summarize_link')).length, 5)
+  await act(p, 'lib-report')
+  assert.match(await p.textContent('#modal'), /无法读网页/)
+  await act(p, 'lib-retry-local')
+  assert.match(await p.textContent('#lib-job-form'), /本机提取/)
+  await p.click('#lib-job-form .primary')
+  await p.waitForSelector('#queue', { state: 'hidden' })
+  const calls = await uiCalls(p, 'summarize_link')
+  assert.deepEqual(calls.map((a) => a.id).sort(), [1, 2, 2, 3, 4, 5])
+  assert.ok(calls.every((a) => a.wait))
+  assert.ok(calls.at(-1).textOnce)
+  assert.equal(await p.locator('.summary-preview').count(), 5)
+})
+test('authentication errors and explicit stop prevent new requests', async (t) => {
+  const p = await boot(t, { count: 9 })
+  await p.evaluate(
+    () =>
+      (fixture.onSummary = async () => {
+        throw 'HTTP 401 · 请检查 API Key'
+      }),
+  )
+  await task(p, 'lib-summary')
+  await p.waitForSelector('[data-action=lib-resume]')
+  assert.ok((await uiCalls(p, 'summarize_link')).length <= 2)
+  await act(p, 'lib-hide')
+  await p.evaluate(() => {
+    fixture.resolvers = []
+    fixture.onSummary = async () => new Promise((resolve) => fixture.resolvers.push(resolve))
+  })
+  const before = (await uiCalls(p, 'summarize_link')).length
+  await task(p, 'lib-summary')
+  await p.waitForFunction(() => fixture.resolvers.length === 2)
+  await act(p, 'lib-stop')
+  await p.evaluate(() => fixture.resolvers.forEach((f) => f()))
+  await p.waitForSelector('[data-action=lib-resume]')
+  assert.equal((await uiCalls(p, 'summarize_link')).length, before + 2)
+})
+test('bulk organization, duplicate review and link checks never remove a bookmark', async (t) => {
+  const p = await boot(t, { count: 4 })
+  await p.evaluate(() => {
+    fixture.rows.get(2).url = 'https://example.com/1?utm_source=share'
+    fixture.emit(2)
+  })
+  await task(p, 'lib-organize')
+  await p.waitForSelector('#queue', { state: 'hidden' })
+  await p.waitForFunction(() =>
+    [...document.querySelectorAll('article h2')].every((h) => h.textContent === '清晰的新标题'),
+  )
+  assert.equal((await uiCalls(p, 'organize_link')).filter((a) => a.apply).length, 4)
+  await act(p, 'lib-tools')
+  await act(p, 'lib-duplicates')
+  assert.equal(await p.locator('article').count(), 2)
+  assert.equal(await p.locator('.compare-label').count(), 2)
+  assert.match(await p.textContent('#results'), /utm_source=share/)
+  await act(p, 'lib-tools')
+  await act(p, 'lib-review')
+  await act(p, 'lib-check-all')
+  assert.equal((await uiCalls(p, 'check_link')).length, 0)
+  await p.click('#lib-job-form .primary')
+  await p.waitForSelector('[data-action=lib-report]')
+  await act(p, 'lib-report')
+  await p.click('[data-health=gone]')
+  assert.equal(await p.locator('article').count(), 2)
+  assert.equal(await p.locator('.health-chip.gone').count(), 2)
+  assert.equal(await p.evaluate(() => fixture.rows.size), 4)
+  assert.equal((await uiCalls(p, 'remove')).length, 0)
+})
+test('backup preview binds the selected file, merge is default and replacement needs explicit confirmation', async (t) => {
+  const p = await boot(t, { count: 3 })
+  await act(p, 'lib-tools')
+  await act(p, 'lib-backups')
+  await act(p, 'lib-daily')
+  await p.waitForSelector('[data-action=lib-daily][aria-checked=true]')
+  await act(p, 'lib-export')
+  assert.deepEqual(await uiCalls(p, 'export_backup'), [{ html: false }])
+  await act(p, 'lib-restore')
+  assert.ok(await p.isChecked('[value=merge]'))
+  assert.equal((await uiCalls(p, 'apply_backup')).length, 0)
+  await p.keyboard.press('Escape')
+  await p.waitForFunction(() =>
+    fixture.calls.some((c) => c.cmd === 'apply_backup' && c.args.mode === 'discard'),
+  )
+  await act(p, 'lib-tools')
+  await act(p, 'lib-backups')
+  await act(p, 'lib-restore')
+  await p.check('[value=replace]')
+  await p.click('#lib-restore-form .primary')
+  assert.equal((await uiCalls(p, 'apply_backup')).length, 1)
+  await p.check('[name=consent]')
+  await p.click('#lib-restore-form .primary')
+  await p.waitForFunction(() => fixture.calls.filter((c) => c.cmd === 'library').length === 2)
+  assert.deepEqual((await uiCalls(p, 'apply_backup')).at(-1), { token: 'selected-backup', mode: 'replace' })
+})
+test('trash supports restoration after dismissing the undo toast and deletion needs confirmation', async (t) => {
+  const p = await boot(t, { count: 2 })
+  await p.click('article .hit')
+  await act(p, 'delete')
+  await act(p, 'remove')
+  await p.waitForSelector('[data-action=lib-undo]')
+  await act(p, 'lib-tools')
+  await act(p, 'lib-trash')
+  await act(p, 'lib-purge')
+  assert.equal((await uiCalls(p, 'restore_deleted')).length, 0)
+  await act(p, 'lib-trash')
+  await act(p, 'lib-recover')
+  await p.waitForFunction(() => fixture.rows.size === 2)
+  await p.waitForSelector('#modal .empty-note')
+  assert.equal(await p.locator('article').count(), 2)
 })

@@ -1,3 +1,9 @@
+pub mod archive;
+#[cfg(test)]
+#[path = "store/tests.rs"]
+mod desktop_tests;
+pub mod group;
+mod organize;
 use crate::messages::{Failure, SummaryResult};
 use hamster_extract::Metadata;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -21,6 +27,8 @@ pub enum Work {
     Page,
     Cover,
     Summary,
+    Organize,
+    Health,
 }
 
 struct Active {
@@ -128,6 +136,8 @@ impl State {
         } else if b.status == "pending" {
             b.status = "local".into();
         }
+        b.organizing = self.jobs.contains_key(&(b.id, Work::Organize));
+        b.organize_error = self.failures.get(&(b.id, Work::Organize)).cloned();
         b.summarizing = self.jobs.contains_key(&(b.id, Work::Summary));
         b.cover_version = self.covers.get(&b.id).copied().unwrap_or_default();
         b.sync_error = [Work::Page, Work::Summary, Work::Cover]
@@ -154,6 +164,12 @@ const CUSTOM_COVER: i32 = 16;
 #[derive(Clone, Serialize, Debug)]
 pub struct Bookmark {
     pub id: i64,
+    pub collection_id: Option<i64>,
+    pub health: Option<String>,
+    pub checked_at: Option<i64>,
+    pub custom_fields: i32,
+    pub organizing: bool,
+    pub organize_error: Option<String>,
     #[serde(flatten)]
     pub data: Metadata,
     pub starred: bool,
@@ -233,6 +249,12 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
     Ok(Bookmark {
         id: row.get(0)?,
         data,
+        collection_id: row.get(14)?,
+        health: row.get(15)?,
+        checked_at: row.get(16)?,
+        custom_fields: edited & 7,
+        organizing: false,
+        organize_error: None,
         starred: row.get(2)?,
         saved: row.get(3)?,
         status: row.get(4)?,
@@ -252,7 +274,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
 }
 
 const SELECT: &str = "SELECT id,meta,starred,saved,status,note,cover IS NOT NULL,
-    s.summary,s.model,coalesce(s.running,0),s.error,edited,coalesce(s.retry_text,0),s.source
+    s.summary,s.model,coalesce(s.running,0),s.error,edited,coalesce(s.retry_text,0),s.source,collection_id,health,checked_at
     FROM links LEFT JOIN summaries AS s ON s.link_id=links.id";
 
 fn find(db: &Connection, id: i64) -> Result<Bookmark> {
@@ -313,6 +335,7 @@ impl Library {
             db.execute_batch("ALTER TABLE summaries ADD COLUMN source TEXT")
                 .map_err(db_error)?;
         }
+        group::migrate(&db)?;
         // Older failures have no trustworthy stage. Don't guess it from translated text.
         if !db
             .column_exists(None, "summaries", "retry_text")
@@ -372,9 +395,16 @@ impl Library {
         Ok(vec![])
     }
 
+    pub fn cancel_organize(&self) -> Result<Vec<i64>> {
+        Ok(self
+            .db()?
+            .cancel(|(_, kind), job| *kind == Work::Organize && job.automatic))
+    }
+
     pub fn cancel_ai(&self, automatic_only: bool) -> Result<Vec<i64>> {
         Ok(self.db()?.cancel(|(_, kind), work| {
-            *kind == Work::Summary && (!automatic_only || work.automatic)
+            (*kind == Work::Summary && (!automatic_only || work.automatic))
+                || (!automatic_only && *kind == Work::Organize)
         }))
     }
 
@@ -426,14 +456,20 @@ impl Library {
         Ok(updates)
     }
 
+    #[cfg(test)]
     pub fn add(&self, data: Metadata, request_page: bool) -> Result<Added> {
+        self.add_in(data, request_page, None)
+    }
+
+    pub fn add_in(&self, data: Metadata, request_page: bool, folder: Option<i64>) -> Result<Added> {
         let mut db = self.db()?;
+        group::check_collection(&db, folder)?;
         let online = request_page && db.online()?;
         let status = "local";
         let created = db
             .execute(
-                "INSERT INTO links(url,meta,status) VALUES(?,?,?) ON CONFLICT(url) DO NOTHING",
-                params![data.url, json(&data)?, status],
+                "INSERT INTO links(url,meta,status,collection_id) VALUES(?,?,?,?) ON CONFLICT(url) DO NOTHING",
+                params![data.url, json(&data)?, status,folder],
             )
             .map_err(db_error)?
             > 0;
@@ -480,6 +516,10 @@ impl Library {
                     .map_err(db_error)?;
             }
             tx.commit().map_err(db_error)?;
+            if caption_changed {
+                db.jobs.remove(&(item.id, Work::Organize));
+                db.failures.remove(&(item.id, Work::Organize));
+            }
             if reset {
                 db.jobs.remove(&(item.id, Work::Summary));
                 db.failures.remove(&(item.id, Work::Summary));
@@ -578,6 +618,14 @@ impl Library {
                 .is_some_and(|job| job.automatic);
         let written = Self::merge(&mut db.db, id, remote, initial_auto);
         let (changed, cover) = db.complete(task, written)?;
+        if !db
+            .jobs
+            .get(&(id, Work::Organize))
+            .is_some_and(|job| job.automatic)
+        {
+            db.jobs.remove(&(id, Work::Organize));
+            db.failures.remove(&(id, Work::Organize));
+        }
         if changed {
             db.jobs.remove(&(id, Work::Summary));
             db.failures.remove(&(id, Work::Summary));
@@ -630,6 +678,8 @@ impl Library {
             }
             // A slow response must never undo user edits or change the saved destination.
             meta.url = current.url;
+            // Keep both custom edits and accepted AI fields across future page reads.
+            let edited = edited | (edited >> 5);
             if edited & 1 != 0 {
                 meta.title = current.title;
             }
@@ -661,7 +711,14 @@ impl Library {
     pub fn edit(&self, id: i64, edits: Edits) -> Result<()> {
         let mut db = self.db()?;
         let tx = db.db.transaction().map_err(db_error)?;
-        let item = find(&tx, id)?;
+        let mask = Self::apply_edit(&tx, id, edits)?;
+        tx.commit().map_err(db_error)?;
+        Self::invalidate_edit(&mut db, id, mask);
+        Ok(())
+    }
+
+    fn apply_edit(tx: &Connection, id: i64, edits: Edits) -> Result<i32> {
+        let item = find(tx, id)?;
         let mut meta = item.data;
         let mut mask = 0;
         if let Some(title) = edits.title {
@@ -732,12 +789,18 @@ impl Library {
             params![json(&meta)?, note.trim(), mask, id],
         )
         .map_err(db_error)?;
-        tx.commit().map_err(db_error)?;
+        Ok(mask)
+    }
+
+    fn invalidate_edit(db: &mut State, id: i64, mask: i32) {
+        if mask & (1 | 2 | 4 | CUSTOM_CAPTION) != 0 {
+            db.jobs.remove(&(id, Work::Organize));
+            db.failures.remove(&(id, Work::Organize));
+        }
         if mask & CUSTOM_CAPTION != 0 {
             db.jobs.remove(&(id, Work::Summary));
             db.failures.remove(&(id, Work::Summary));
         }
-        Ok(())
     }
 
     pub fn set_star(&self, id: i64, starred: bool) -> Result<()> {
@@ -752,12 +815,7 @@ impl Library {
 
     pub fn remove(&self, id: i64) -> Result<()> {
         let mut db = self.db()?;
-        db.execute("DELETE FROM links WHERE id=?", [id])
-            .map_err(db_error)?;
-        db.jobs.retain(|(link, _), _| *link != id);
-        db.failures.retain(|(link, _), _| *link != id);
-        db.covers.remove(&id);
-        Ok(())
+        Self::archive_deleted(&mut db, &[id])
     }
 
     pub fn set_cover(&self, task: &Task, bytes: Option<Vec<u8>>) -> Result<()> {

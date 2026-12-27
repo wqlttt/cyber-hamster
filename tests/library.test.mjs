@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  duplicateGroups,
   changedEdits,
   extract,
   linkInput,
@@ -10,6 +11,8 @@ import {
   endpoint,
   splitEndpoint,
 } from '../ui/src/model.ts'
+
+import { parseLinks } from '../ui/src/batch.ts'
 
 const [wiki, github] = samples
 const items = [
@@ -137,4 +140,56 @@ test('an old edit form sends only changed fields, including explicit clears', ()
   assert.deepEqual(changedEdits(before, { ...before, tags: '甲，乙、丙, 丁\n戊' }), {
     tags: ['甲', '乙', '丙', '丁', '戊'],
   })
+})
+
+test('batch input reads table notes, link labels and embedded redirects exactly once', () => {
+  assert.deepEqual(
+    parseLinks(
+      [
+        '## 编码 Skills',
+        '| 名称 | 仓库地址 | 内容 |',
+        '| --- | --- | --- |',
+        '| **Graphify** | [https://github.com/safishamsi/graphify](https://github.com/safishamsi/graphify) | 构建知识图谱 |',
+        '| [r](https://www.rareui.com/)are-UI | https://www.rareui.com/ | UI 参考 |',
+        '[ChatGPT](https://chatgpt.com/)',
+        'https://apple.com/，https://example.com/?next=https://redirect.test/x',
+        'https://zh.wikipedia.org/wiki/Syntax_(programming_languages)',
+        '链接\thttps://www.example.com/\t备注',
+      ].join('\n'),
+    ),
+    [
+      { title: 'Graphify', url: 'https://github.com/safishamsi/graphify', note: '构建知识图谱' },
+      { title: 'rare-UI', url: 'https://www.rareui.com/', note: 'UI 参考' },
+      { title: 'ChatGPT', url: 'https://chatgpt.com/', note: '' },
+      { title: '', url: 'https://apple.com/', note: '' },
+      { title: '', url: 'https://example.com/?next=https://redirect.test/x', note: '' },
+      { title: '', url: 'https://zh.wikipedia.org/wiki/Syntax_(programming_languages)', note: '' },
+      { title: '链接', url: 'https://www.example.com/', note: '备注' },
+    ],
+  )
+  assert.deepEqual(parseLinks('not a URL'), [])
+  assert.equal(parseLinks('https://example.com/\n'.repeat(2500)).length, 2001)
+})
+test('search accepts pinyin, initials, nearby characters and one Latin typo, with exact titles first', () => {
+  const row = { ...items[0], title: '赛博仓鼠', tags: ['设计灵感', 'Graphify'] }
+  const exact = { ...items[1], title: 'sbcs' }
+  for (const term of ['SAIBOCANGSHU', 'sbcs', 'sjlg', '赛鼠', 'graphfy', 'grpahify', 'wjbk sjlg']) {
+    assert.deepEqual(visibleItems([row], all, term, 'new'), [row], term)
+  }
+  assert.deepEqual(visibleItems([row, exact], all, 'sbcs', 'new'), [exact, row])
+  assert.deepEqual(visibleItems([row], all, 'hahaha', 'new'), [])
+})
+test('only tracking parameters are ignored for duplicate review', () => {
+  const rows = [
+    '?b=1&a=2',
+    '?utm_source=x&a=2&b=1',
+    '?a=2&b=1&fbclid=id',
+    '?a=4&b=1',
+    '?a=2&b=1#intro',
+    '?a=2&b=1&page=2',
+  ].map((q, i) => ({ ...items[0], id: i + 1, url: 'https://example.com/article' + q }))
+  assert.deepEqual(duplicateGroups(rows), [rows.slice(0, 3)])
+  assert.equal(rows[1].url, 'https://example.com/article?utm_source=x&a=2&b=1')
+  const collection = { type: 'collection', id: 5, name: '素材', ids: new Set([5, 6]) }
+  assert.equal(visibleItems([{ ...rows[0], collection_id: 6 }, rows[1]], collection, '', 'new').length, 1)
 })

@@ -1,4 +1,16 @@
 import {
+  FolderPlus,
+  Link2Off,
+  Inbox,
+  MoreHorizontal,
+  CheckSquare,
+  Tags,
+  Download,
+  Upload,
+  Files,
+  Undo2,
+  Archive,
+  ListChecks,
   Clapperboard,
   ImagePlus,
   Play,
@@ -48,13 +60,26 @@ import {
   CheckCheck,
   LockKeyhole,
 } from 'lucide'
-import { categories, dateLabel, disclosure, matches, samples, scopes } from './model'
+import { categories, dateLabel, disclosure, healthLabels, matches, samples, scopes } from './model'
 import type { Bookmark as Entry, Filter, Metadata, Preferences, Profile } from './model'
 
 const windows = navigator.platform.startsWith('Win')
 const shortcut = (key: string) => (windows ? 'Ctrl+' + key : '⌘ ' + key)
 
 const glyphs = {
+  FolderPlus,
+  Link2Off,
+  Inbox,
+  MoreHorizontal,
+  CheckSquare,
+  Tags,
+  Download,
+  Upload,
+  Files,
+  Undo2,
+  Archive,
+  ListChecks,
+
   Clapperboard,
   ImagePlus,
   Play,
@@ -145,16 +170,20 @@ export function shell() {
     <div id="top" data-tauri-drag-region>
       ${iconButton('sidebar', 'PanelLeft', '展开侧边栏', 'expand')}
       <h1 id="title"></h1>
-      <label class="search">${icon('Search', 16)}<input id="search" type="search" placeholder="搜索收藏" autocomplete="off" aria-label="搜索收藏"><kbd>${shortcut('K')}</kbd></label>
+      <label class="search">${icon('Search', 16)}<input id="search" type="search" placeholder="搜索收藏或拼音" autocomplete="off" aria-label="搜索收藏"><kbd>${shortcut('K')}</kbd></label>
       <button class="primary new" data-action="add" title="添加链接  ${shortcut('N')}">${icon('Plus', 18)}添加链接</button>
     </div>
     <div class="toolbar"><span id="total"></span>
+      <div id="selection" hidden></div>
       <div class="tools">
+        <button type="button" class="multi-toggle" data-action="lib-select" title="多选收藏">${icon('CheckSquare', 16)}多选</button>
         <label class="sort">${icon('ArrowDownWideNarrow', 16)}<span id="sort-label"></span>${icon('ChevronDown', 13)}
         <select id="order" aria-label="排序方式"><option value="new">最新收藏</option><option value="old">最早收藏</option><option value="name">标题顺序</option></select></label>
         <div class="views">${iconButton('grid', 'LayoutGrid', '卡片视图')}${iconButton('list', 'List', '列表视图')}</div>
+        ${iconButton('lib-tools', 'MoreHorizontal', '整理与数据管理')}
       </div>
     </div>
+    <div id="queue" hidden role="status"></div>
     <div id="results"></div>
   </main>
   <dialog id="modal" aria-labelledby="modal-title"></dialog>
@@ -192,9 +221,9 @@ export function navigation(items: Entry[], filter: Filter) {
     .sort((a, b) => b[1] - a[1])
     .map(([name, count]) => nav({ type: 'tag', name }, 'Hash', '', count))
     .join('')
-  return `${list}<h3>分类</h3>${folders}${words ? `<h3>标签</h3>${words}` : ''}`
+  return `${list}<div id="collections"></div><h3>分类</h3>${folders}${words ? `<h3>标签</h3>${words}` : ''}`
 }
-function allCategories(items: Entry[]) {
+export function allCategories(items: Entry[]) {
   return Array.from(new Set([...categories, ...items.map((i) => i.category)]))
 }
 
@@ -205,7 +234,7 @@ function logo(site: string, size = 18) {
     return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24"><path d="M12 0H8a4 4 0 0 0 0 8h4" fill="#f24e1e"/><path d="M12 0h4a4 4 0 1 1 0 8h-4" fill="#ff7262"/><path d="M12 8H8a4 4 0 0 0 0 8h4" fill="#a259ff"/><circle cx="16" cy="12" r="4" fill="#1abcfe"/><path d="M12 16H8a4 4 0 1 0 4 4" fill="#0acf83"/></svg>`
   return icon('Globe2', size)
 }
-export function addForm(first: boolean, prefs: Preferences) {
+export function addForm(first: boolean, prefs: Preferences, picker = '') {
   const hint = prefs.monitor
     ? '在任意应用复制网址，仓鼠会提醒你收藏。'
     : '粘贴一个网址，仓鼠会识别来源、分类和标签。'
@@ -222,7 +251,11 @@ export function addForm(first: boolean, prefs: Preferences) {
         <button class="primary" type="submit">收藏${icon('CornerDownLeft', 15)}</button>
       </div>
       <div class="under-input" aria-live="polite"></div>
+      ${picker}
     </form>
+    <div class="import-actions"><button class="text" data-action="lib-import">${icon('Files', 15)}批量导入</button>
+      ${first ? `<button class="text" data-action="lib-backups">${icon('Archive', 15)}从备份恢复</button>` : '<span>支持文本、Markdown 和浏览器书签</span>'}
+    </div>
     ${
       first
         ? `<div class="examples"><span>试一试</span>${samples.map(([name], i) => `<button data-action="sample" data-index="${i}">${logo(name, 15)}${name}</button>`).join('')}</div>`
@@ -251,9 +284,19 @@ export function identified(item: Metadata, exists: boolean) {
 }
 export function empty(filter: Filter, search: string) {
   const star = filter.type === 'scope' && filter.name === scopes[1]
+  const guide =
+    filter.type === 'collection'
+      ? '从全部收藏拖入链接，或用多选菜单移动到这里。'
+      : filter.type === 'duplicates'
+        ? '没有待核对的链接。'
+        : filter.type === 'health'
+          ? '没有符合当前访问状态的链接。'
+          : filter.type === 'failed'
+            ? '当前没有失败的 AI 任务。'
+            : '收藏链接后，你可以在详情中调整分类。'
   return `<div class="empty"><div>${icon(search ? 'SearchX' : star ? 'Star' : 'FolderOpen', 36)}</div>
     <h2>${search ? '没有找到匹配的收藏' : star ? '还没有星标收藏' : '这里还没有收藏'}</h2>
-    <p>${search ? '换个关键词，或在全部收藏中查找。' : star ? '点击收藏上的星标，把常用链接放在这里。' : '收藏链接后，你可以在详情中调整分类。'}</p>
+    <p>${search ? '换个关键词，或在全部收藏中查找。' : star ? '点击收藏上的星标，把常用链接放在这里。' : guide}</p>
     <button class="secondary" data-action="all">查看全部收藏</button></div>`
 }
 function tags(item: Entry) {
@@ -291,11 +334,11 @@ export function entry(item: Entry) {
     : item.summary && item.summary_source === 'intro'
       ? '根据网站简介 · ' + item.summary
       : item.summary
-  return `<article data-id="${item.id}">
+  return `<article draggable="true" data-id="${item.id}"><span class="pick-mark" aria-hidden="true">${icon('Check', 14)}</span>
     <button class="hit" data-action="detail" title="查看详情" aria-label="查看 ${esc(item.title)}"></button>
     ${artwork(item)}
     <div class="info"><div class="source">${item.video ? icon('Clapperboard', 15) : logo(item.site, 15)}<span class="ellipsis">${site}${item.video?.author ? ' · @' + esc(item.video.author) : ''}</span><span class="dot">·</span>${dateLabel(item.saved)}
-      ${item.status === 'pending' ? `<span class="pending">解析中</span>` : ''}
+      ${item.status === 'pending' ? `<span class="pending">解析中</span>` : item.organizing ? '<span class="pending">整理中</span>' : item.health && item.health !== 'ok' ? `<span class="health-chip ${item.health}">${healthLabels[item.health]}</span>` : ''}
     </div>
     <h2>${esc(item.title)}</h2>
     ${
@@ -356,8 +399,13 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
       ${item.summary_error ? `<p class="summary-error video-ai-error">${esc(item.summary_error)}</p>` : ''}
     </div>`
   }
-  const offerText = item.summary_error && item.summary_can_retry_text && !item.summarizing &&
-    !item.video && ready && profile.mode === 'web_fetch'
+  const offerText =
+    item.summary_error &&
+    item.summary_can_retry_text &&
+    !item.summarizing &&
+    !item.video &&
+    ready &&
+    profile.mode === 'web_fetch'
   return `<div class="summary-block">
     <div class="summary-bar">${icon('Sparkles', 16)}<strong>${item.video ? '文案总结' : '一句话总结'}</strong>
     ${source ? `<small class="summary-source">${esc(source)}</small>` : ''}
@@ -365,11 +413,17 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
     ${item.summarizing ? '<span class="working">正在总结…</span>' : `<button class="text" data-action="${action}">${label}</button>`}</div>
     ${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
     ${item.summary_error ? `<p class="summary-error">${esc(item.summary_error)}</p>` : ''}
-    ${offerText ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>
-      <small>仅这次将提取的正文发给「${esc(profile.name)}」，可能再次计费。</small>` : !item.summarizing ? `<small>${hint}</small>` : ''}
+    ${
+      offerText
+        ? `<button class="text summary-fallback" data-action="summarize-local">${icon('BookOpen', 13)}改用本机提取正文</button>
+      <small>仅这次将提取的正文发给「${esc(profile.name)}」，可能再次计费。</small>`
+        : !item.summarizing
+          ? `<small>${hint}</small>`
+          : ''
+    }
   </div>`
 }
-export function detail(item: Entry, prefs: Preferences, profile?: Profile) {
+export function detail(item: Entry, prefs: Preferences, profile?: Profile, folder?: string) {
   const video = item.video
   const videoLike = !!video
   const captionSource = item.custom_caption ? '手动填写' : video?.from_share ? '分享文案' : '网页文案'
@@ -394,16 +448,20 @@ export function detail(item: Entry, prefs: Preferences, profile?: Profile) {
     ${summary(item, prefs, profile)}
     ${description ? `<p class="description">${esc(description)}</p>` : ''}
     <div class="properties">
+      <div><span>收藏集</span><button class="move-link" data-action="lib-move" title="移动到收藏集">${icon('FolderOpen', 16)}<span class="ellipsis">${esc(folder || '未分组')}</span>${icon('ChevronDown', 13)}</button></div>
       <div><span>分类</span><button data-action="navigate" data-type="category" data-name="${esc(item.category)}">${icon('Folder', 16)}${esc(item.category)}</button></div>
       <div><span>标签</span><div class="tags">${item.tags.map((tag) => `<button class="tag" data-action="navigate" data-type="tag" data-name="${esc(tag)}">${esc(tag)}</button>`).join('') || '暂无标签'}</div></div>
       ${item.note ? `<div><span>笔记</span><p>${esc(item.note)}</p></div>` : ''}
       <div><span>收藏时间</span>${new Date(item.saved * 1000).toLocaleString('zh-CN')}</div>
     </div>
+    ${item.health ? `<div class="status">${icon(item.health === 'ok' ? 'Check' : 'CircleAlert', 15)}${healthLabels[item.health]} · ${dateLabel(item.checked_at ?? 0)}检查${prefs.online ? '<button class="text" data-action="lib-check">重新检查</button>' : ''}</div>` : ''}
+    ${item.organize_error ? `<p class="summary-error">整理失败 · ${esc(item.organize_error)}</p>` : ''}
     ${item.sync_error ? `<p class="error" role="alert">${esc(item.sync_error)} 可重试。</p>` : ''}
     <div class="status">${icon(item.status === 'unavailable' ? 'CircleAlert' : item.status === 'ready' ? 'CheckCheck' : 'Globe2', 15)}
        ${status}${item.status !== 'pending' && prefs.online && (!video || video.caption) ? `<button class="text" data-action="retry">${icon('RefreshCw', 13)}重新解析</button>` : ''}</div>
     <div class="dialog-actions">${iconButton('delete', 'Trash2', '删除收藏', 'danger')}
     ${iconButton('star', 'Star', item.starred ? '取消星标' : '添加星标', item.starred ? 'starred' : '')}
+    ${profile && prefs.online && (!video || video.caption) ? `<button class="secondary organize-one" data-action="lib-suggest" ${item.organizing || item.status === 'pending' ? 'disabled' : ''}>${icon('Sparkles', 15)}${item.organizing ? '整理中' : 'AI 整理'}</button>` : ''}
     <button class="secondary" data-action="edit">${icon('Pencil', 15)}编辑</button>
     <button class="primary" data-action="open">${videoLike ? '打开原视频' : '打开链接'}${icon('ArrowUpRight', 16)}</button></div>
   </section>`
@@ -429,7 +487,7 @@ export function edit(item: Entry, items: Entry[]) {
 }
 export function confirmRemove(item: Entry) {
   return `<section data-id="${item.id}"><div class="dialog-title"><h2>删除这条收藏？</h2>${close()}</div>
-    <p class="description">「${esc(item.title)}」及其笔记将从本机永久删除。</p>
+    <p class="description">「${esc(item.title)}」将移入回收站。笔记、封面和总结可以一并恢复。</p>
     <div class="dialog-actions"><button class="secondary" data-action="detail" autofocus>取消</button>
     <button class="primary destructive" data-action="remove">删除收藏</button></div></section>`
 }
@@ -441,6 +499,8 @@ export function settings(prefs: Preferences, profile?: Profile) {
      ${switcher('online', prefs.online, '联网解析')}</div>
    <div class="option"><div><strong>AI 配置</strong><p>${profile ? `当前服务为「${esc(profile.name)}」，使用 ${esc(profile.model)}。` : '添加 Messages 接口，为收藏生成一句话总结。'}</p></div>
    <button class="secondary" data-action="configure-ai">管理服务${icon('ChevronRight', 14)}</button></div>
+   <div class="option"><div><strong>收藏数据</strong><p>导入链接、检查重复或失效、管理回收站和本地备份。</p></div>
+    <button class="secondary" data-action="lib-tools">数据管理${icon('ChevronRight', 14)}</button></div>
    <p class="privacy">${icon('LockKeyhole', 16)}收藏保存在本机。根据读取设置，AI 服务会收到正文、网址、网站简介或视频文案。</p>
    <p class="footnote">关闭窗口后仍在后台运行。${windows ? '单击系统托盘图标可重新打开，右键可完全退出。' : '按 ⌘ Q 完全退出。'}</p>
    </section>`

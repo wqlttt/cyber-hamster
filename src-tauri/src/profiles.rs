@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, String>;
 const STORAGE_ERROR: &str = "无法读写 AI 配置，请检查本地存储。";
-const KEYCHAIN_ERROR: &str = "无法访问系统钥匙串，请解锁并允许赛博仓鼠访问。";
+const KEYCHAIN_ERROR: &str = "无法访问系统凭据，请检查系统授权，或仅在本次运行中使用密钥。";
 const ENTER_KEY: &str = "请填写 API Key。";
 const NEW_ENDPOINT: &str = "请求地址已改变，请重新填写 API Key。";
 const INVALID_KEY: &str = "API Key 格式无效，请检查后重新填写。";
@@ -43,6 +43,8 @@ pub struct Settings {
     // not include captions copied from share messages.
     #[serde(default)]
     pub auto_video: bool,
+    #[serde(default)]
+    pub organize: bool,
     pub profiles: Vec<Profile>,
 }
 
@@ -64,6 +66,7 @@ impl Settings {
     fn select(&mut self, id: Option<String>) {
         if self.active != id {
             self.automatic = false;
+            self.organize = false;
             self.active = id;
         }
     }
@@ -125,7 +128,10 @@ mod mac {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod windows;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Vault for Keychain {
     fn read(&self, _: &str) -> Result<Option<Vec<u8>>> {
         Err(KEYCHAIN_ERROR.into())
@@ -159,6 +165,7 @@ struct KeyChange {
     id: String,
     next: Option<Credential>,
     keychain: bool,
+    forget: bool,
 }
 
 impl Profiles {
@@ -215,10 +222,11 @@ impl Profiles {
         tx.execute("UPDATE settings SET data=? WHERE id=1", [json])
             .map_err(|_| STORAGE_ERROR)?;
 
-        if let Some(change) = change.as_ref().filter(|c| c.keychain) {
+        if let Some(change) = change.as_ref().filter(|c| c.keychain || c.forget) {
             let encoded = change
                 .next
                 .as_ref()
+                .filter(|_| change.keychain)
                 .map(serde_json::to_vec)
                 .transpose()
                 .map_err(|_| INVALID_KEY)?;
@@ -227,7 +235,7 @@ impl Profiles {
             if tx.commit().is_err() {
                 self.vault
                     .write(&change.id, previous.as_deref())
-                    .map_err(|_| "配置未保存，钥匙串恢复失败，请重新填写 API Key。")?;
+                    .map_err(|_| "配置未保存，系统凭据恢复失败，请重新填写 API Key。")?;
                 return Err(STORAGE_ERROR.into());
             }
         } else {
@@ -311,27 +319,25 @@ impl Profiles {
         self.change(|s, sessions| {
             let index = id.as_deref().map(|id| s.index(id)).transpose()?;
             let id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
-            let change = if let Some(key) = key {
-                let credential = Credential {
-                    endpoint: endpoint.clone(),
-                    key: key.into(),
-                };
-                Some(KeyChange {
-                    id: id.clone(),
-                    next: Some(credential),
-                    keychain: use_keychain,
-                })
-            } else {
-                let i = index.ok_or(ENTER_KEY)?;
-                let previous = &s.profiles[i];
-                self.stored_key(previous, &endpoint, sessions, use_keychain)?;
-                // Reusing an old Keychain item must discard a superseded session key.
-                (use_keychain && !previous.use_keychain).then(|| KeyChange {
-                    id: id.clone(),
-                    next: None,
-                    keychain: false,
-                })
+            let previous = index.map(|i| &s.profiles[i]);
+            let forget = !use_keychain && previous.is_some_and(|p| p.use_keychain);
+            let secret = match key {
+                Some(value) => Some(value.to_owned()),
+                None => {
+                    let old = previous.ok_or(ENTER_KEY)?;
+                    let existing = self.stored_key(old, &endpoint, sessions, old.use_keychain)?;
+                    (old.use_keychain != use_keychain).then_some(existing)
+                }
             };
+            let change = secret.map(|key| KeyChange {
+                id: id.clone(),
+                next: Some(Credential {
+                    endpoint: endpoint.clone(),
+                    key,
+                }),
+                keychain: use_keychain,
+                forget,
+            });
             if let Some(i) = index {
                 let previous = &s.profiles[i].provider;
                 if s.active.as_ref() == Some(&id)
@@ -340,10 +346,12 @@ impl Profiles {
                         || previous.fallback != provider.fallback)
                 {
                     s.automatic = false;
+                    s.organize = false;
                 }
                 s.profiles[i].provider = provider;
                 s.profiles[i].use_keychain = use_keychain;
-                s.profiles[i].has_keychain |= use_keychain;
+                s.profiles[i].has_keychain =
+                    use_keychain || (s.profiles[i].has_keychain && !forget);
             } else {
                 if s.profiles.is_empty() {
                     s.select(Some(id.clone()));
@@ -381,6 +389,20 @@ impl Profiles {
         })
     }
 
+    pub fn set_organize(&self, value: bool) -> Result<Settings> {
+        self.change(|s, sessions| {
+            if value {
+                let i = s.index(s.active.as_deref().ok_or("请先启用 AI 服务")?)?;
+                let profile = &s.profiles[i];
+                if !profile.use_keychain && !sessions.contains_key(&profile.id) {
+                    return Err(ENTER_KEY.into());
+                }
+            }
+            s.organize = value;
+            Ok(None)
+        })
+    }
+
     pub fn delete(&self, id: &str, remove_keychain: bool) -> Result<Settings> {
         self.change(|s, _| {
             let i = s.index(id)?;
@@ -392,6 +414,7 @@ impl Profiles {
                 id: profile.id,
                 next: None,
                 keychain: remove_keychain && profile.has_keychain,
+                forget: false,
             }))
         })
     }
@@ -655,6 +678,42 @@ mod tests {
         assert!(db.delete(&id, true).is_err());
         assert_eq!(db.key_for(Some(&id), &p, None, true).unwrap(), "before");
         assert_eq!(db.list().unwrap(), previous);
+    }
+
+    #[test]
+    fn switching_storage_moves_the_current_key_and_forgets_the_saved_copy() {
+        let (db, vault, mut p) = fixture();
+        let id = db
+            .save(None, p.clone(), Some("test-session".into()), false)
+            .unwrap()
+            .active
+            .unwrap();
+        db.set_organize(true).unwrap();
+        let persistent = db.save(Some(id.clone()), p.clone(), None, true).unwrap();
+        assert!(persistent.profiles[0].use_keychain && persistent.organize);
+        assert!(!db.state().unwrap().sessions.contains_key(&id));
+        assert_eq!(
+            db.key_for(Some(&id), &p, None, true).unwrap(),
+            "test-session"
+        );
+        vault.locked.store(true, Ordering::Relaxed);
+        assert!(db.save(Some(id.clone()), p.clone(), None, false).is_err());
+        assert!(db.list().unwrap().profiles[0].use_keychain);
+        vault.locked.store(false, Ordering::Relaxed);
+        let memory = db.save(Some(id.clone()), p.clone(), None, false).unwrap();
+        assert!(!memory.profiles[0].has_keychain && !memory.profiles[0].needs_key);
+        assert!(vault.entries.lock().unwrap().is_empty());
+        assert_eq!(
+            db.key_for(Some(&id), &p, None, false).unwrap(),
+            "test-session"
+        );
+        p.path = "/new".into();
+        assert!(db.save(Some(id.clone()), p.clone(), None, true).is_err());
+        assert!(
+            !db.save(Some(id), p, Some("different".into()), false)
+                .unwrap()
+                .organize
+        );
     }
 
     #[test]

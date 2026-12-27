@@ -4,6 +4,7 @@ import type { AISettings, Profile, Provider } from './model'
 import { esc, icon, iconButton } from './view'
 import './ai.css'
 
+const vault = navigator.platform.startsWith('Win') ? 'Windows 凭据管理器' : 'macOS 钥匙串'
 const close = () => iconButton('close', 'X', '关闭')
 function header(title: string, back = false) {
   return `<div class="dialog-title"><div class="ai-heading">${back ? iconButton('ai-list', 'ArrowLeft', '返回服务列表') : icon('Sparkles', 20)}<h2>${title}</h2></div>${close()}</div>`
@@ -20,7 +21,7 @@ function list(settings: AISettings, online: boolean) {
         <div><strong class="ellipsis">${esc(p.name)}</strong>${current ? `<span class="current-chip">${icon('Check', 13)}使用中</span>` : ''}</div>
         <div><span class="ellipsis" title="${esc(p.model)}">${esc(p.model)}</span><span>·</span>${readMode[p.mode]} · ${p.stream ? '流式' : '非流式'}</div>
         <p class="ellipsis" title="${esc(endpoint(p))}">${esc(endpoint(p))}</p>
-        ${p.needs_key ? '<small class="key-needed">需要填写 API Key</small>' : ''}
+        ${p.needs_key ? '<small class="key-needed">需要填写 API Key</small>' : p.use_keychain ? `<small class="key-storage">${icon('LockKeyhole', 12)}${vault}</small>` : ''}
       </div>
       <button class="${current ? 'stop-service' : 'secondary'}" data-action="ai-activate">${current ? '停用' : '启用'}</button>
       ${iconButton('ai-probe', 'Activity', '测试连接')}${iconButton('ai-edit', 'Pencil', '编辑服务')}${iconButton('ai-delete', 'Trash2', '删除服务', 'danger')}
@@ -42,8 +43,11 @@ function list(settings: AISettings, online: boolean) {
      <div class="option auto-option"><div><strong>收藏后自动总结</strong><p>${autoText}</p></div>
        <button class="switch" type="button" data-action="ai-auto" aria-label="收藏后自动总结" role="switch" aria-checked="${settings.automatic}" ${active && ((online && !active.needs_key) || settings.automatic) ? '' : 'disabled'}><span></span></button>
      </div>
+     <div class="option auto-option"><div><strong>收藏后自动整理</strong><p>优化标题、分类和标签，保留手动编辑。仅发送标题、来源和简介，视频只发送文案。每条多一次模型请求，可能计费。</p></div>
+       <button class="switch" type="button" data-action="ai-organize-auto" aria-label="收藏后自动整理" role="switch" aria-checked="${!!settings.organize}" ${active && ((online && !active.needs_key) || settings.organize) ? '' : 'disabled'}><span></span></button>
+     </div>
      <div class="ai-feedback" role="status"></div>
-    <p class="privacy">${icon('LockKeyhole', 15)}Key 仅在当前运行期间保存在内存中，退出应用后需要重新填写。测试连接仅发送一条测试消息。</p>
+    <p class="privacy">${icon('LockKeyhole', 15)}默认只在本次运行中保留 Key。可为每项服务单独选择存入${vault}。批量导入不会自动调用 AI。</p>
   </section>`
 }
 
@@ -69,6 +73,10 @@ function editor(profile: Profile | undefined, hasProfiles: boolean) {
           <option value="bearer" ${p.auth === 'bearer' ? 'selected' : ''}>Bearer Token</option>
         </select></label>
       </div>
+      <label class="vault-option">
+        <input type="checkbox" name="useKeychain" ${profile?.use_keychain ? 'checked' : ''}>
+        <span>将 API Key 保存到${vault}</span>
+      </label><small class="vault-hint"></small>
       <fieldset><legend>网页读取方式</legend>
         <div class="ai-fields modes">
         ${(['smart', 'web_fetch', 'text'] as const)
@@ -104,7 +112,7 @@ function editor(profile: Profile | undefined, hasProfiles: boolean) {
       <details ${p.prompt ? 'open' : ''}><summary>${icon('ChevronRight', 14)}自定义总结偏好</summary>
         <textarea aria-label="总结偏好" name="prompt" maxlength="1500" placeholder="例如，优先概括解决了什么问题，保留关键数据。">${esc(p.prompt)}</textarea>
       </details>
-      <p class="privacy">${icon('LockKeyhole', 15)}Key 仅在本次运行期间保留。视频只发送作品文案。</p>
+      <p class="privacy">${icon('LockKeyhole', 15)}收藏备份不会包含 API Key。视频只发送作品文案。</p>
       <div class="ai-feedback" role="status"></div>
       <div class="dialog-actions">
         <button type="button" class="secondary" data-action="ai-probe">${icon('Activity', 16)}测试连接</button>
@@ -136,7 +144,12 @@ function payload(form: HTMLFormElement) {
     fallback: val('mode') === 'web_fetch' && data.has('fallback'),
     prompt: val('prompt'),
   }
-  return { provider, id: form.dataset.profile || null, key: val('key') || null, useKeychain: false }
+  return {
+    provider,
+    id: form.dataset.profile || null,
+    key: val('key') || null,
+    useKeychain: data.has('useKeychain'),
+  }
 }
 
 function preview(form: HTMLFormElement, existing?: Profile) {
@@ -153,7 +166,15 @@ function preview(form: HTMLFormElement, existing?: Profile) {
       ? '请求地址已变更，请重新填写密钥'
       : existing.needs_key
         ? '本次运行需要重新填写 API Key'
-        : '留空沿用本次运行中的 Key'
+        : existing.use_keychain
+          ? '留空沿用系统中保存的 Key'
+          : '留空沿用本次运行中的 Key'
+  const persist = (form.elements.namedItem('useKeychain') as HTMLInputElement).checked
+  form.querySelector<HTMLElement>('.vault-hint')!.textContent = persist
+    ? '下次打开可继续使用，系统可能要求授权。'
+    : existing?.use_keychain
+      ? '保存后会移除系统中的 Key，退出应用后需重新填写。'
+      : '仅在本次运行中保留，退出应用后需重新填写。'
   const mode = field('mode') as Provider['mode']
   const fallback = form.querySelector<HTMLInputElement>('[name="fallback"]')!.checked
   form.querySelector<HTMLElement>('.fallback-option')!.hidden = mode !== 'web_fetch'
@@ -304,13 +325,15 @@ export class AIConfig {
       case 'ai-delete':
         if (profile) {
           this.show(`<section class="ai-pane" data-profile="${esc(profile.id)}">${header('删除这项服务？')}
-          <p class="description">删除「${esc(profile.name)}」和当前运行中的 Key。已保存的总结会保留。</p>
+          <p class="description">删除「${esc(profile.name)}」${profile.use_keychain ? '及其保存在' + vault + '中的 Key' : '和当前运行中的 Key'}。已保存的总结会保留。</p>
+          ${profile.has_keychain && !profile.use_keychain ? `<label class="vault-option"><input type="checkbox" name="deleteLegacy">同时移除旧版本保存在${vault}中的凭据</label>` : ''}
           <div class="ai-feedback" role="status"></div><div class="dialog-actions"><button class="secondary" data-action="ai-list" autofocus>取消</button><button class="primary destructive" data-action="ai-remove">删除服务</button></div></section>`)
         }
         return
     }
     if (form && !form.reportValidity()) return
     const input = form ? payload(form) : null
+    if (input && action !== 'ai-save') input.useKeychain = !!this.profile(input.id ?? undefined)?.use_keychain
     const controls = panel.querySelectorAll<
       HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement
     >('input:enabled,select:enabled,textarea:enabled,button:enabled:not([data-action=close])')
@@ -325,7 +348,9 @@ export class AIConfig {
         return
       }
       if (testing) {
-        const data = input ?? (profile ? { id, provider: profile, key: null, useKeychain: false } : null)
+        const data =
+          input ??
+          (profile ? { id, provider: profile, key: null, useKeychain: !!profile.use_keychain } : null)
         if (!data) return
         this.report('正在测试 Messages 接口…', 'waiting')
         const start = performance.now()
@@ -349,7 +374,16 @@ export class AIConfig {
           break
         case 'ai-remove':
           call = 'ai_delete'
-          args = { id }
+          args = {
+            id,
+            removeKeychain:
+              !!profile?.use_keychain ||
+              !!panel.querySelector<HTMLInputElement>('[name="deleteLegacy"]')?.checked,
+          }
+          break
+        case 'ai-organize-auto':
+          call = 'ai_organize_auto'
+          args = { value: !previous.organize }
           break
         case 'ai-auto':
           call = 'ai_automatic'
@@ -362,8 +396,11 @@ export class AIConfig {
       this.indicator()
       if (!panel.isConnected || !this.dialog.open) return
       this.open()
-      if (previous.automatic && !this.settings.automatic && action !== 'ai-auto') {
-        this.report('自动总结已关闭。如需自动发送新收藏，请重新开启。')
+      if (
+        (previous.automatic && !this.settings.automatic && action !== 'ai-auto') ||
+        (previous.organize && !this.settings.organize && action !== 'ai-organize-auto')
+      ) {
+        this.report('已暂停自动处理新收藏。如有需要，请重新开启。')
       } else if (action === 'ai-save') {
         this.report(previous.profiles.length ? '已保存配置。' : '已启用服务，可在收藏详情中生成总结。')
       }

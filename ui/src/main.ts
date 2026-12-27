@@ -1,11 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { resultsView } from './results'
-import { changedEdits, linkInput, samples, scopes, visibleItems } from './model'
+import { changedEdits, duplicateGroups, linkInput, samples, scopes, visibleItems } from './model'
 import type { Added, Bookmark, Filter, Metadata, Preferences } from './model'
 import * as v from './view'
 import './style.css'
 import { AIConfig } from './ai'
+import { Workspace } from './workspace'
+import { parseLinks } from './batch'
 
 document.documentElement.classList.toggle('windows', navigator.platform.startsWith('Win'))
 const app = document.querySelector<HTMLElement>('#app')!
@@ -65,6 +67,7 @@ let toastTimer = 0,
   detailId: number | undefined
 let modal: HTMLDialogElement, search: HTMLInputElement, order: HTMLSelectElement
 let ai: AIConfig
+let workspace: Workspace
 let setRows: ReturnType<typeof resultsView>
 let navItems: Bookmark[] | undefined, navFilter: Filter | undefined
 const covers = new Map<string, string>()
@@ -95,12 +98,13 @@ const observer = new IntersectionObserver(
   { rootMargin: '200px' },
 )
 function loadImages(node: Element) {
+  if (workspace && (workspace.selecting || filter.type === 'duplicates')) workspace.card(node)
   node.querySelectorAll('img[data-cover]').forEach((img) => observer.observe(img))
 }
 function unloadImages(node: Element) {
   node.querySelectorAll('img[data-cover]').forEach((img) => observer.unobserve(img))
 }
-function toast(message: string, error = false) {
+function toast(message: string, error = false, undo?: number[]) {
   let box = $('#toast')
   if (modal.open) {
     if (!modal.querySelector('.warning'))
@@ -108,18 +112,29 @@ function toast(message: string, error = false) {
     box = $('.warning')
   }
   box.innerHTML = `${v.icon(error ? 'CircleAlert' : 'Check', 16)}${v.esc(message)}`
+  if (undo?.length) box.insertAdjacentHTML('beforeend', '<button data-action="lib-undo">撤销</button>')
   box.classList.add('show')
   clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => {
-    box.classList.remove('show')
-    box.replaceChildren()
-  }, 2800)
+  toastTimer = window.setTimeout(
+    () => {
+      box.classList.remove('show')
+      box.replaceChildren()
+    },
+    undo?.length ? 7500 : 2800,
+  )
 }
 function fail(err: unknown) {
   toast(String(err), true)
 }
 function render(changed?: Set<number>) {
   if (filter.type === 'tag' && !items.some((i) => i.tags.includes(filter.name))) filter = home
+  if (filter.type === 'duplicates' && navItems !== items) {
+    filter.ids = new Set(
+      duplicateGroups(items)
+        .flat()
+        .map((i) => i.id),
+    )
+  }
   const visible = visibleItems(items, filter, search.value, order.value)
   if (navItems !== items || navFilter !== filter) {
     $('#nav').innerHTML = v.navigation(items, filter)
@@ -129,7 +144,6 @@ function render(changed?: Set<number>) {
   $('#title').textContent = (filter.type === 'tag' ? '# ' : '') + filter.name
   $('#total').textContent = `${visible.length} 个链接`
   $('#sort-label').textContent = order.selectedOptions[0].text
-  $('.tools').hidden = !items.length
   $('.views')
     .querySelectorAll('button')
     .forEach((b) => b.setAttribute('aria-pressed', String(mode === b.dataset.action)))
@@ -137,8 +151,9 @@ function render(changed?: Set<number>) {
   const welcome = !items.length && filter.type === 'scope' && filter.name === scopes[0] && !search.value
   const oldInput = results.querySelector<HTMLInputElement>('#url')
   setRows(visible, mode)
+  workspace.render(visible)
   if (welcome) {
-    if (!oldInput) results.innerHTML = v.addForm(true, prefs)
+    if (!oldInput) results.innerHTML = v.addForm(true, prefs, workspace.picker())
     else
       $('.welcome p').textContent = prefs.monitor
         ? '在任意应用复制网址，仓鼠会提醒你收藏。'
@@ -150,7 +165,7 @@ function render(changed?: Set<number>) {
   }
   if (modal.open && detailId !== undefined && (!changed || changed.has(detailId))) {
     const item = items.find((b) => b.id === detailId)
-    if (item) openModal(v.detail(item, prefs, ai.current), item.id)
+    if (item) openModal(v.detail(item, prefs, ai.current, workspace.folderName(item.collection_id)), item.id)
     else modal.close()
   }
 }
@@ -159,6 +174,25 @@ function render(changed?: Set<number>) {
 const pending = new Set<number>()
 let initialized = false
 let refreshing: Promise<void> | undefined
+async function reload() {
+  initialized = false
+  try {
+    await refreshing
+    await workspace.load()
+    items = await invoke<Bookmark[]>('library')
+    covers.clear()
+    workspace.jobs.reset()
+    navItems = undefined
+  } finally {
+    initialized = true
+    render()
+    await flushChanges()
+  }
+}
+function refreshAll(ids: number[]) {
+  for (const id of ids) pending.add(id)
+  return flushChanges()
+}
 function refresh(id: number) {
   pending.add(id)
   return flushChanges()
@@ -218,7 +252,8 @@ function openModal(body: string, selected?: number) {
   loadImages(modal)
   modal.scrollTop = scroll
 }
-function navigate(next: Filter) {
+function navigate(next: Filter = home) {
+  if (workspace.selecting) workspace.endSelection()
   modal.close()
   filter = next
   search.value = ''
@@ -233,7 +268,7 @@ async function inspect(input: HTMLInputElement) {
   try {
     const inputLink = linkInput(value)
     if (inputLink.error) {
-      info.textContent = inputLink.error
+      info.innerHTML = `${v.esc(inputLink.error)} <button type="button" class="text" data-action="lib-import">批量导入</button>`
       return
     }
     const item = await invoke<Metadata>('inspect_link', inputLink)
@@ -247,7 +282,7 @@ async function inspect(input: HTMLInputElement) {
   }
 }
 function add(initial = '') {
-  if (!$('.welcome')) openModal(v.addForm(false, prefs))
+  if (!$('.welcome')) openModal(v.addForm(false, prefs, workspace.picker()))
   const input = $<HTMLInputElement>('#url')
   if (initial) {
     input.value = initial
@@ -257,6 +292,7 @@ function add(initial = '') {
   input.select()
 }
 async function submit(form: HTMLFormElement) {
+  if (form.id.startsWith('lib-')) return workspace.submit(form)
   if (form.id === 'add-form') {
     const input = form.querySelector<HTMLInputElement>('#url')!
     const args = linkInput(input.value)
@@ -264,18 +300,22 @@ async function submit(form: HTMLFormElement) {
     if (submit.disabled) return
     submit.disabled = true
     try {
-      if (args.error) throw args.error
-      const result = await invoke<Added>('save_link', args)
+      if (args.error) {
+        await inspect(input)
+        return
+      }
+      const folder = Number(new FormData(form).get('folder')) || null
+      const result = await invoke<Added>('save_link', folder ? { ...args, folder } : args)
       input.value = ''
       modal.close()
       search.value = ''
-      filter = home
+      if (filter.type !== 'collection' || (filter.id || null) !== folder) filter = home
       await refresh(result.item.id)
       $('#results').scrollTop = 0
       if (result.created) toast(`已收藏 · ${result.item.site}`)
       else {
         const found = items.find((i) => i.id === result.item.id) || result.item
-        openModal(v.detail(found, prefs, ai.current), found.id)
+        openModal(v.detail(found, prefs, ai.current, workspace.folderName(found.collection_id)), found.id)
         toast(
           args.share && found.video?.from_share
             ? '已在收藏夹中，可查看分享文案'
@@ -330,6 +370,7 @@ function togglePreference(key: keyof Preferences) {
       const value = { ...prefs, [key]: !prefs[key] }
       await invoke('configure', { value })
       prefs = value
+      if (!prefs.online) workspace.jobs.stop()
       document.querySelectorAll(`[data-action="toggle"][data-key="${key}"]`).forEach((control) => {
         control.setAttribute('aria-checked', String(value[key]))
       })
@@ -342,6 +383,7 @@ async function act(button: HTMLButtonElement) {
   const { action, name, type, key, index } = button.dataset
   const id = Number(button.closest<HTMLElement>('[data-id]')?.dataset.id)
   const item = items.find((i) => i.id === id)
+  if (action?.startsWith('lib-')) return workspace.act(button, item)
   if (action?.startsWith('ai-')) return ai.act(action, button)
   switch (action) {
     case 'configure-ai':
@@ -400,7 +442,8 @@ async function act(button: HTMLButtonElement) {
       modal.close()
       break
     case 'detail':
-      if (item) openModal(v.detail(item, prefs, ai.current), id)
+      if (item && workspace.selecting && !modal.open) return workspace.toggle(id)
+      if (item) openModal(v.detail(item, prefs, ai.current, workspace.folderName(item.collection_id)), id)
       break
     case 'edit':
       if (item) openModal(v.edit(item, items))
@@ -426,7 +469,7 @@ async function act(button: HTMLButtonElement) {
       modal.close()
 
       await refresh(id)
-      toast('已删除收藏')
+      workspace.deleted([id])
       break
     case 'star':
       if (item) {
@@ -459,9 +502,24 @@ async function start() {
   prefs = await invoke<Preferences>('preferences')
   $('#switch').innerHTML = v.switcher('monitor', prefs.monitor, '剪贴板提醒')
   ai = new AIConfig(modal, openModal, () => prefs.online)
-  await ai.load()
+  workspace = new Workspace({
+    modal,
+    show: openModal,
+    toast,
+    fail,
+    items: () => items,
+    filter: () => filter,
+    profile: () => ai.current,
+    online: () => prefs.online,
+    navigate,
+    refresh: refreshAll,
+    reload,
+    render,
+  })
+  await Promise.all([ai.load(), workspace.load()])
   modal.addEventListener('close', () => {
     if (!modal.open) {
+      workspace.closedModal()
       unloadImages(modal)
       modal.replaceChildren()
     }
@@ -493,6 +551,10 @@ async function start() {
   }
   document.addEventListener('click', (e) => {
     const button = (e.target as Element).closest<HTMLButtonElement>('button[data-action]')
+    if (button && !modal.open && button.dataset.action === 'detail' && (e.ctrlKey || e.metaKey)) {
+      workspace.toggle(Number(button.closest<HTMLElement>('[data-id]')?.dataset.id))
+      return
+    }
     if (button) void act(button).catch(fail)
   })
   document.addEventListener('submit', (e) => {
@@ -515,6 +577,15 @@ async function start() {
     const target = e.target as Element
     if (target.id !== 'url' && (modal.open || target.closest('textarea,input'))) return
     const text = e.clipboardData?.getData('text/plain') || ''
+    if (text.length <= 8 * 1024 * 1024 && /https?:\/\//i.test(text)) {
+      const drafts = parseLinks(text)
+      if (drafts.length > 1 || drafts[0]?.note || /\]\(https?:\/\/|\|.*https?:\/\//i.test(text)) {
+        e.preventDefault()
+        workspace.imports.open(text)
+        void workspace.imports.preview(text).catch(fail)
+        return
+      }
+    }
     const normalized = text.replace(/[\r\n]+/g, ' ')
     if (target instanceof HTMLInputElement && target.id === 'url' && text !== normalized) {
       e.preventDefault()
@@ -530,6 +601,20 @@ async function start() {
   })
   document.addEventListener('keydown', (e) => {
     if (modal.open) return
+    if (e.key === 'Escape' && workspace.selecting) {
+      workspace.endSelection()
+      return
+    }
+    if (
+      (e.metaKey || e.ctrlKey) &&
+      e.key.toLowerCase() === 'a' &&
+      workspace.selecting &&
+      !(e.target as Element).closest('textarea,input')
+    ) {
+      e.preventDefault()
+      workspace.all(true)
+      return
+    }
     if (e.key === 'Escape' && search.value) {
       search.value = ''
       render()

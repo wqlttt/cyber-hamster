@@ -194,7 +194,7 @@ pub(crate) fn video_file(url: &Url) -> bool {
         })
 }
 
-async fn request(mut url: Url, image: bool) -> Result<Response, String> {
+async fn request(mut url: Url, image: bool, probe: bool) -> Result<Response, String> {
     let mut https = url.scheme() == "https";
     let mut client = client(https)?;
     let accept = if image {
@@ -213,7 +213,7 @@ async fn request(mut url: Url, image: bool) -> Result<Response, String> {
             .send()
             .await
             .map_err(|_| "无法连接这个网站")?;
-        if response.status().is_success() {
+        if response.status().is_success() || (probe && !response.status().is_redirection()) {
             return Ok(response);
         }
         if !response.status().is_redirection() {
@@ -235,6 +235,45 @@ async fn request(mut url: Url, image: bool) -> Result<Response, String> {
         }
     }
     Err("网站跳转次数过多".into())
+}
+
+fn health(code: u16) -> &'static str {
+    match code {
+        200..=299 => "ok",
+        404 | 410 => "gone",
+        401 | 403 | 407 | 429 | 451 => "restricted",
+        _ => "unknown",
+    }
+}
+
+/// Follow the same public-only redirect policy as a preview. Many sites reject
+/// HEAD, so send GET but drop the response without reading or storing its body.
+pub async fn check_link(input: &str) -> &'static str {
+    let Ok(url) = parse(input) else {
+        return "unknown";
+    };
+    match timeout(Duration::from_secs(12), request(url, false, true)).await {
+        Ok(Ok(response)) => health(response.status().as_u16()),
+        _ => "unknown",
+    }
+}
+
+#[tokio::test]
+async fn only_explicit_missing_pages_are_reported_as_gone() {
+    for status in [401, 403, 429, 451] {
+        assert_eq!(health(status), "restricted");
+    }
+    assert_eq!(health(404), "gone");
+    assert_eq!(health(410), "gone");
+    assert_eq!(health(200), "ok");
+    assert_eq!(health(500), "unknown");
+    for input in [
+        "http://127.0.0.1/",
+        "https://example.com/movie.mp4",
+        "file:///data",
+    ] {
+        assert_eq!(check_link(input).await, "unknown");
+    }
 }
 
 pub struct Page {
@@ -324,7 +363,7 @@ async fn read(mut response: Response, image: bool) -> Result<Vec<u8>, String> {
 
 pub async fn page(url: Url) -> Result<Page, String> {
     timeout(Duration::from_secs(12), async {
-        let response = request(url, false).await?;
+        let response = request(url, false, false).await?;
         let url = response.url().clone();
         let content_type = content_type(&response);
         let mime = content_type.split(';').next().unwrap_or_default().trim();
@@ -352,7 +391,7 @@ pub async fn fetch_image(input: &str) -> Result<Vec<u8>, String> {
         return Err("预览图需要 HTTPS 链接".into());
     }
     timeout(Duration::from_secs(20), async {
-        let response = request(url, true).await?;
+        let response = request(url, true, false).await?;
         if !content_type(&response).starts_with("image/") {
             return Err("无效的图片类型".into());
         }

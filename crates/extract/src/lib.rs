@@ -49,7 +49,39 @@ mod net;
 mod rules;
 mod share;
 
-pub use net::fetch_image;
+pub use net::{check_link, fetch_image};
+
+/// Parse Netscape-style bookmark files as inert text. Leave unsupported schemes
+/// visible in the preview so users can see why they are being skipped.
+pub fn bookmark_links(input: &str) -> Vec<(String, String)> {
+    let document = scraper::Html::parse_document(input);
+    let selector = scraper::Selector::parse("a[href]").expect("valid selector");
+    document
+        .select(&selector)
+        .take(2001)
+        .map(|link| {
+            (
+                link.value().attr("href").unwrap_or_default().to_string(),
+                clean(&link.text().collect::<String>(), 500),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn imports_browser_bookmarks_without_executing_markup() {
+    let links = bookmark_links(
+        r#"<DL><p><DT><A HREF="https://example.com/?a=1&amp;b=2">Code &amp; <b>Art</b></A>
+    <script>fetch("https://hidden.example")</script><DT><A HREF='javascript:void(0)'>skip</A></DL>"#,
+    );
+    assert_eq!(
+        links,
+        [
+            ("https://example.com/?a=1&b=2".into(), "Code & Art".into()),
+            ("javascript:void(0)".into(), "skip".into())
+        ]
+    );
+}
 pub use share::identify_share;
 
 pub fn is_ambiguous_short_link(input: &str) -> bool {

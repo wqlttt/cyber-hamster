@@ -1,3 +1,5 @@
+import pinyin from 'tiny-pinyin'
+
 export type Metadata = {
   url: string
   site: string
@@ -14,6 +16,12 @@ export type Metadata = {
 }
 export type Bookmark = Metadata & {
   id: number
+  collection_id?: number | null
+  health?: 'ok' | 'gone' | 'restricted' | 'unknown' | null
+  checked_at?: number | null
+  organizing?: boolean
+  organize_error?: string | null
+  custom_fields?: number
   saved: number
   starred: boolean
   status: 'pending' | 'ready' | 'unavailable' | 'local'
@@ -48,16 +56,131 @@ export const samples = [
   ['Figma', 'https://www.figma.com/'],
 ]
 export const scopes = ['全部收藏', '星标收藏', '最近 7 天']
-export type Filter = { type: 'scope' | 'category' | 'tag'; name: string }
+export type Collection = { id: number; name: string; parent: number | null }
+export type Filter = {
+  type: 'scope' | 'category' | 'tag' | 'collection' | 'health' | 'duplicates' | 'failed'
+  name: string
+  id?: number
+  ids?: Set<number>
+}
 export function matches(item: Bookmark, filter: Filter) {
+  if (filter.type === 'collection')
+    return filter.id === 0 ? item.collection_id == null : !!filter.ids?.has(item.collection_id ?? 0)
+  if (filter.type === 'duplicates') return !!filter.ids?.has(item.id)
+  if (filter.type === 'health') return filter.name === healthLabels[item.health ?? 'unchecked']
+  if (filter.type === 'failed') return !!(item.summary_error || item.organize_error)
   if (filter.type === 'tag') return item.tags.includes(filter.name)
   if (filter.type === 'category') return item.category === filter.name
   if (filter.name === scopes[1]) return item.starred
   if (filter.name === scopes[2]) return Date.now() / 1000 - item.saved < 7 * 86400
   return true
 }
-const searchCache = new WeakMap<Bookmark, string>()
+export const healthLabels = {
+  ok: '可访问',
+  gone: '疑似失效',
+  restricted: '访问受限',
+  unknown: '暂时无法判断',
+  unchecked: '尚未检查',
+}
+
+// These are review candidates only. Preserve the original URL and significant
+// query parameters and fragments. Never merge on the basis of this key.
+export function duplicateKey(raw: string) {
+  try {
+    const u = new URL(raw)
+    for (const key of Array.from(u.searchParams.keys())) {
+      if (/^(utm_.*|gclid|fbclid|msclkid|spm|igshid|mc_cid|mc_eid)$/i.test(key)) u.searchParams.delete(key)
+    }
+    u.searchParams.sort()
+    return u.href
+  } catch {
+    return raw
+  }
+}
+
+export function duplicateGroups(items: Bookmark[]) {
+  const groups = new Map<string, Bookmark[]>()
+  for (const item of items) {
+    const key = duplicateKey(item.url)
+    const group = groups.get(key)
+    if (group) group.push(item)
+    else groups.set(key, [item])
+  }
+  return Array.from(groups.values()).filter((g) => g.length > 1)
+}
+
+type SearchText = { title: string; labels: string; all: string; roman?: string; terms?: string[] }
+const searchCache = new WeakMap<Bookmark, SearchText>()
 const titles = new Intl.Collator('zh-CN')
+const syllables = new Map<string, string>()
+function phonetic(text: string) {
+  // Cache by character as well as bookmark, so repeated categories and tags
+  // don't need to be transliterated for every row.
+  return text.replace(/[\u3400-\u9fff]+/gu, (run) => {
+    const list = Array.from(run, (c) => {
+      if (!syllables.has(c)) syllables.set(c, pinyin.convertToPinyin(c, '', true))
+      return syllables.get(c)!
+    })
+    return ' ' + list.join('') + ' ' + list.map((s) => s[0]).join('') + ' '
+  })
+}
+function indexed(item: Bookmark) {
+  let text = searchCache.get(item)
+  if (!text) {
+    const title = item.title.toLowerCase()
+    const labels = [item.site, item.category, item.video?.author, ...item.tags].join(' ').toLowerCase()
+    text = {
+      title,
+      labels,
+      all: [title, labels, item.url, item.description, item.note, item.summary, item.video?.caption]
+        .join(' ')
+        .toLowerCase(),
+    }
+    searchCache.set(item, text)
+  }
+  return text
+}
+
+// Permit one missing, changed, inserted or transposed letter in a word.
+function near(word: string, term: string) {
+  if (Math.abs(word.length - term.length) > 1) return false
+  let i = 0
+  while (i < word.length && word[i] === term[i]) i++
+  if (word.length !== term.length)
+    return (
+      word.slice(i + Number(word.length > term.length)) === term.slice(i + Number(term.length > word.length))
+    )
+  return (
+    word.slice(i + 1) === term.slice(i + 1) ||
+    (word[i] === term[i + 1] && word[i + 1] === term[i] && word.slice(i + 2) === term.slice(i + 2))
+  )
+}
+function score(text: SearchText, word: string) {
+  if (text.title === word) return 10
+  if (text.title.includes(word)) return 8
+  if (text.labels.includes(word)) return 6
+  if (text.all.includes(word)) return 4
+  if (/^[a-z]{2,}$/i.test(word)) {
+    text.roman ??= phonetic(text.title + ' ' + text.labels)
+    if (text.roman.includes(word)) return 3
+  }
+  if (word.length < 2 || word.length > 50) return 0
+  if (/^[\u3400-\u9fff]+$/u.test(word) || /^[a-z]{3,}$/i.test(word)) {
+    // A bounded gap keeps short, unrelated terms from matching distant letters.
+    const field = text.title + ' ' + text.labels
+    for (let start = field.indexOf(word[0]); start !== -1; start = field.indexOf(word[0], start + 1)) {
+      let i = 1
+      for (let pos = start + 1; pos < Math.min(start + word.length + 3, field.length); pos++) {
+        if (field[pos] === word[i] && ++i === word.length) return 2
+      }
+    }
+  }
+  if (/^[a-z]{4,}$/i.test(word)) {
+    text.terms ??= (text.title + ' ' + text.labels).split(/[^a-z]+/i).filter(Boolean)
+    if (text.terms.some((t) => near(word, t))) return 1
+  }
+  return 0
+}
 export function visibleItems(items: Bookmark[], filter: Filter, query: string, sort: string) {
   const words = query
     .trim()
@@ -65,32 +188,27 @@ export function visibleItems(items: Bookmark[], filter: Filter, query: string, s
     .split(/\s+/)
     .map((word) => word.replace(/^#/, ''))
     .filter(Boolean)
+  const ranks = new Map<Bookmark, number>()
   const result = items.filter((item) => {
     if (!matches(item, filter)) return false
     if (!words.length) return true
-    let text = searchCache.get(item)
-    if (text === undefined) {
-      text = [
-        item.title,
-        item.site,
-        item.url,
-        item.category,
-        item.description,
-        item.note,
-        item.summary,
-        item.video?.author,
-        item.video?.caption,
-        ...item.tags,
-      ]
-        .join(' ')
-        .toLowerCase()
-      searchCache.set(item, text)
+    const text = indexed(item)
+    let rank = 0
+    for (const word of words) {
+      const points = score(text, word)
+      if (!points) return false
+      rank += points
     }
-    const haystack = text
-    return words.every((word) => haystack.includes(word))
+    ranks.set(item, rank)
+    return true
   })
   if (sort === 'old') result.reverse()
-  if (sort === 'name') result.sort((a, b) => titles.compare(a.title, b.title))
+  else if (sort === 'name') result.sort((a, b) => titles.compare(a.title, b.title))
+  else if (words.length) result.sort((a, b) => ranks.get(b)! - ranks.get(a)!)
+  if (filter.type === 'duplicates') {
+    const keys = new Map(result.map((item) => [item.id, duplicateKey(item.url)]))
+    result.sort((a, b) => titles.compare(keys.get(a.id)!, keys.get(b.id)!))
+  }
   return result
 }
 export function dateLabel(seconds: number) {
@@ -221,6 +339,7 @@ export type Profile = Provider & {
 export type AISettings = {
   active: string | null
   automatic: boolean
+  organize?: boolean
   auto_video?: boolean
   profiles: Profile[]
 }

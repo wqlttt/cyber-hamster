@@ -1,4 +1,5 @@
 //! Anthropic Messages and compatible gateways. Credentials never enter the request body.
+pub mod organize;
 pub mod probe;
 mod stream;
 

@@ -1,6 +1,7 @@
 //! AI runs only after a manual command or a confirmed new bookmark with explicit opt-in.
 //! Keep the exact selected profile for a job so queued work cannot follow a switch.
 use crate::{
+    main_only,
     messages::{self, LocalPage, Provider, Summary, SummaryResult},
     notify,
     profiles::{Profile, Profiles, Settings},
@@ -10,13 +11,6 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use tokio::sync::Semaphore;
 
 static SLOTS: Semaphore = Semaphore::const_new(2);
-
-fn main_only(window: &WebviewWindow) -> Result<()> {
-    if window.label() != "main" {
-        return Err("请在收藏主窗口中操作".into());
-    }
-    Ok(())
-}
 
 // The macOS Keychain may wait on an access dialog. Never block the event loop.
 async fn with_profiles<T: Send + 'static>(
@@ -196,6 +190,7 @@ pub async fn summarize_link(
     id: i64,
     profile_id: String,
     text_once: Option<bool>,
+    wait: Option<bool>,
 ) -> Result<()> {
     main_only(&window)?;
     let settings = with_profiles(app.clone(), Profiles::list).await?;
@@ -210,6 +205,9 @@ pub async fn summarize_link(
     let item = db.get(id)?;
     let task = db.begin_summary(id, None)?;
     notify(&app, id);
+    if wait.unwrap_or(false) {
+        return summarize(app, item.data.url, job, task, None).await;
+    }
     enqueue(app, item.data.url, job, task, None);
     Ok(())
 }
@@ -308,15 +306,119 @@ async fn run(
 }
 
 pub fn enqueue(app: AppHandle, url: String, job: Job, task: Task, extracted: Option<LocalPage>) {
-    tauri::async_runtime::spawn(async move {
-        let result = task.run(run(&app, &task, &url, &job, extracted)).await;
-        if let Some(result) = result {
-            let _ =
-                app.state::<Library>()
-                    .finish_summary(&task, &job.profile.provider.model, result);
+    tauri::async_runtime::spawn(summarize(app, url, job, task, extracted));
+}
+
+async fn summarize(
+    app: AppHandle,
+    url: String,
+    job: Job,
+    task: Task,
+    extracted: Option<LocalPage>,
+) -> Result<()> {
+    let result = task
+        .run(run(&app, &task, &url, &job, extracted))
+        .await
+        .ok_or("总结已取消")?;
+    let db = app.state::<Library>();
+    let write = db.finish_summary(&task, &job.profile.provider.model, result);
+    notify(&app, task.id);
+    write?;
+    if let Some(message) = db.get(task.id)?.summary_error {
+        return Err(message);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ai_organize_auto(
+    app: AppHandle,
+    window: WebviewWindow,
+    value: bool,
+) -> Result<Settings> {
+    main_only(&window)?;
+    if value && !app.state::<Library>().preferences()?.online {
+        return Err("请先在通用设置中开启联网解析".into());
+    }
+    let settings = with_profiles(app.clone(), move |p| p.set_organize(value)).await?;
+    if !value {
+        for id in app.state::<Library>().cancel_organize()? {
+            notify(&app, id);
         }
-        notify(&app, task.id);
-    });
+    }
+    Ok(settings)
+}
+
+// Register before loading metadata so that edits, deletion, or revoking consent
+// also cancel automatic organization that is still waiting for the page.
+pub fn new_organization(app: &AppHandle, id: i64, page: &Task) -> Option<(Job, Task)> {
+    let settings = app.state::<Profiles>().list().ok()?;
+    if !settings.organize {
+        return None;
+    }
+    let job = selected(settings, false)?;
+    let task = app
+        .state::<Library>()
+        .begin_organize(id, Some(page), true)
+        .ok()?;
+    Some((job, task))
+}
+
+#[tauri::command]
+pub async fn organize_link(
+    app: AppHandle,
+    window: WebviewWindow,
+    id: i64,
+    profile_id: String,
+    apply: bool,
+) -> Result<messages::organize::Suggestion> {
+    main_only(&window)?;
+    let settings = with_profiles(app.clone(), Profiles::list).await?;
+    let job = selected(settings, false)
+        .filter(|j| j.profile.id == profile_id)
+        .ok_or("当前配置已变更，请重新选择 AI 服务")?;
+    let task = app.state::<Library>().begin_organize(id, None, apply)?;
+    notify(&app, id);
+    organize(app, job, task, apply, false).await
+}
+
+pub async fn organize(
+    app: AppHandle,
+    job: Job,
+    task: Task,
+    apply: bool,
+    automatic: bool,
+) -> Result<messages::organize::Suggestion> {
+    let db = app.state::<Library>();
+    let result = task
+        .run(async {
+            let _slot = SLOTS.acquire().await.map_err(|_| "整理任务已取消")?;
+            let profile = job.profile.clone();
+            let key = with_profiles(app.clone(), move |p| {
+                p.key_for(
+                    Some(&profile.id),
+                    &profile.provider,
+                    None,
+                    profile.use_keychain,
+                )
+            })
+            .await?;
+            let settings = app.state::<Profiles>().list()?;
+            if !job.permitted(&settings)
+                || (automatic && !settings.organize)
+                || !db.preferences()?.online
+                || task.cancelled()
+            {
+                return Err("配置或联网状态已改变，整理已取消".into());
+            }
+            let item = db.get(task.id)?;
+            messages::organize::suggest(&job.profile.provider, &key, &item.data).await
+        })
+        .await
+        .ok_or("整理已取消")?;
+    let written = db.finish_organize(&task, result, apply);
+    notify(&app, task.id);
+    written
 }
 
 #[cfg(test)]
@@ -345,6 +447,7 @@ mod tests {
             active: Some("primary".into()),
             automatic: false,
             auto_video: false,
+            organize: false,
         }
     }
 
