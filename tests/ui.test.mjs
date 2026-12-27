@@ -642,6 +642,20 @@ const paste = (p, text) =>
     document.activeElement.dispatchEvent(event)
   }, text)
 
+test('pinyin search finds travel titles and place names in the production UI', async (t) => {
+  const p = await boot(t, { count: 2 })
+  await p.evaluate(() => {
+    Object.assign(fixture.rows.get(1), { title: '旅游参考', tags: ['重庆'] })
+    fixture.emit(1)
+  })
+  await p.getByText('旅游参考', { exact: true }).first().waitFor()
+  for (const query of ['ly', 'lyck', 'lvyoucankao', 'chongqing']) {
+    await p.fill('#search', query)
+    assert.equal(await p.textContent('#total'), '1 个链接', query)
+    assert.equal(await p.locator('article').getAttribute('data-id'), '1', query)
+  }
+})
+
 test('preview a Markdown table, skip known links and import only checked rows without launching AI', async (t) => {
   const p = await boot(t, { folders })
   await p.setViewportSize({ width: 780, height: 560 })

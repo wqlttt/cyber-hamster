@@ -179,6 +179,12 @@ test('search accepts pinyin, initials, nearby characters and one Latin typo, wit
   assert.deepEqual(visibleItems([row, exact], all, 'sbcs', 'new'), [exact, row])
   assert.deepEqual(visibleItems([row], all, 'hahaha', 'new'), [])
 })
+test('pinyin uses the reading of the phrase, including ü and polyphonic characters', () => {
+  const travel = { ...items[0], title: '旅游参考', site: '重庆银行', category: '音乐', tags: ['旅行'] }
+  for (const term of ['lyck', 'lvyoucankao', 'lüyou', 'chongqing', 'yh', 'yinhang', 'lx', 'yinyue']) {
+    assert.deepEqual(visibleItems([travel], all, term, 'new'), [travel], term)
+  }
+})
 test('only tracking parameters are ignored for duplicate review', () => {
   const rows = [
     '?b=1&a=2',

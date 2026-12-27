@@ -1,4 +1,4 @@
-import pinyin from 'tiny-pinyin'
+import { pinyin } from 'pinyin-pro'
 
 export type Metadata = {
   url: string
@@ -112,16 +112,17 @@ export function duplicateGroups(items: Bookmark[]) {
 type SearchText = { title: string; labels: string; all: string; roman?: string; terms?: string[] }
 const searchCache = new WeakMap<Bookmark, SearchText>()
 const titles = new Intl.Collator('zh-CN')
-const syllables = new Map<string, string>()
-function phonetic(text: string) {
-  // Cache by character as well as bookmark, so repeated categories and tags
-  // don't need to be transliterated for every row.
+// Keep phrases together for readings such as 重庆 and 银行. Share conversions
+// only during this search so deleted titles aren't retained in a global cache.
+function phonetic(text: string, phrases: Map<string, string>) {
   return text.replace(/[\u3400-\u9fff]+/gu, (run) => {
-    const list = Array.from(run, (c) => {
-      if (!syllables.has(c)) syllables.set(c, pinyin.convertToPinyin(c, '', true))
-      return syllables.get(c)!
-    })
-    return ' ' + list.join('') + ' ' + list.map((s) => s[0]).join('') + ' '
+    let value = phrases.get(run)
+    if (!value) {
+      const syllables = pinyin(run, { type: 'array', toneType: 'none', v: true })
+      value = ' ' + syllables.join('') + ' ' + syllables.map((s) => s[0]).join('') + ' '
+      phrases.set(run, value)
+    }
+    return value
   })
 }
 function indexed(item: Bookmark) {
@@ -155,14 +156,14 @@ function near(word: string, term: string) {
     (word[i] === term[i + 1] && word[i + 1] === term[i] && word.slice(i + 2) === term.slice(i + 2))
   )
 }
-function score(text: SearchText, word: string) {
+function score(text: SearchText, word: string, phrases: Map<string, string>) {
   if (text.title === word) return 10
   if (text.title.includes(word)) return 8
   if (text.labels.includes(word)) return 6
   if (text.all.includes(word)) return 4
-  if (/^[a-z]{2,}$/i.test(word)) {
-    text.roman ??= phonetic(text.title + ' ' + text.labels)
-    if (text.roman.includes(word)) return 3
+  if (/^[a-zü]{2,}$/i.test(word)) {
+    text.roman ??= phonetic(text.title + ' ' + text.labels, phrases)
+    if (text.roman.includes(word.replaceAll('ü', 'v'))) return 3
   }
   if (word.length < 2 || word.length > 50) return 0
   if (/^[\u3400-\u9fff]+$/u.test(word) || /^[a-z]{3,}$/i.test(word)) {
@@ -188,6 +189,7 @@ export function visibleItems(items: Bookmark[], filter: Filter, query: string, s
     .split(/\s+/)
     .map((word) => word.replace(/^#/, ''))
     .filter(Boolean)
+  const phrases = new Map<string, string>()
   const ranks = new Map<Bookmark, number>()
   const result = items.filter((item) => {
     if (!matches(item, filter)) return false
@@ -195,7 +197,7 @@ export function visibleItems(items: Bookmark[], filter: Filter, query: string, s
     const text = indexed(item)
     let rank = 0
     for (const word of words) {
-      const points = score(text, word)
+      const points = score(text, word, phrases)
       if (!points) return false
       rank += points
     }
