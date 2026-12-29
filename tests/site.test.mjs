@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { chromium, webkit } from 'playwright'
+import { renderSite } from '../scripts/site.mjs'
 
 const site = 'https://site.test/cyber-hamster/'
 const latest = 'https://github.com/wqlttt/cyber-hamster/releases/latest'
-const api = 'https://api.github.com/repos/wqlttt/cyber-hamster/releases/latest'
+const template = readFileSync('docs/index.html', 'utf8')
 let browser
 before(async () => {
   const engine = process.env.UI_ENGINE === 'webkit' ? webkit : chromium
@@ -13,8 +15,8 @@ before(async () => {
 })
 after(async () => browser?.close())
 
-async function visit(t, response) {
-  const page = await browser.newPage({ javaScriptEnabled: !!response })
+async function visit(t, html = template) {
+  const page = await browser.newPage({ javaScriptEnabled: false })
   const errors = []
   page.on('pageerror', (error) => errors.push(String(error)))
   t.after(async () => {
@@ -23,9 +25,7 @@ async function visit(t, response) {
   })
   await page.route('**/*', (route) => {
     const url = route.request().url()
-    if (url === api && response) {
-      return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, ...response })
-    }
+    if (url === site) return route.fulfill({ contentType: 'text/html', body: html })
     if (!url.startsWith(site)) return route.abort()
     return route.fulfill({ path: join('docs', url.slice(site.length).split('?')[0] || 'index.html') })
   })
@@ -49,19 +49,18 @@ test('all installers, checksums and notes track the latest release without JavaS
   assert.equal(await page.textContent('#release-label'), '最新发布说明')
 })
 
-test('a published version updates the release label', async (t) => {
-  const page = await visit(t, { json: { tag_name: 'v1.2.34', draft: false, prerelease: false } })
+test('a published version is visible without a browser API request', async (t) => {
+  const page = await visit(t, renderSite(template, { tag_name: 'v1.2.34', draft: false, prerelease: false }))
   assert.equal(await page.textContent('#release-label'), 'v1.2.34 发布说明')
 })
 
-for (const [reason, response] of Object.entries({
-  'API rate limit': { status: 403 },
-  'invalid tag': { json: { tag_name: '<img src=x>' } },
-  draft: { json: { tag_name: 'v2.0.0', draft: true } },
-  prerelease: { json: { tag_name: 'v2.0.0', prerelease: true } },
+for (const [reason, release] of Object.entries({
+  'API error': { message: 'rate limit exceeded' },
+  'invalid tag': { tag_name: '<img src=x>', draft: false, prerelease: false },
+  draft: { tag_name: 'v2.0.0', draft: true, prerelease: false },
+  prerelease: { tag_name: 'v2.0.0', draft: false, prerelease: true },
 })) {
-  test('keep a working, unversioned release link on ' + reason, async (t) => {
-    const page = await visit(t, response)
-    assert.equal(await page.textContent('#release-label'), '最新发布说明')
+  test('keep the previous deployment on ' + reason, () => {
+    assert.throws(() => renderSite(template, release), /正式版本/)
   })
 }

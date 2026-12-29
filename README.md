@@ -162,7 +162,7 @@ npm run build
 - 仅当这次推送提高了版本号，且 macOS 和 Windows 测试、打包全部成功后，才会发布。拉取请求和手动构建不发布。
 - 发布任务检查当前正式版，跳过相同或更低版本。它将四个安装包和 `SHA256SUMS.txt` 上传至草稿，逐项核对文件大小和 SHA-256 后再公开，并附上 GitHub 生成的发布说明。
 - 上传中断时官网仍提供旧版。在原工作流中重跑失败的任务，可以继续上传同一提交的缺失文件。遇到标签冲突或校验失败时请先检查草稿，流程会保留现有文件。
-- 官网和 README 使用 GitHub 最新正式版的固定下载地址。官网通过公开接口显示版本号，接口不可用时仍可下载和查看最新发布说明。
+- 官网和 README 使用 GitHub 最新正式版的固定下载地址。发布成功后，[Website](.github/workflows/pages.yml) 读取最新正式版，将版本号写进静态页面并部署。访客无需在浏览器里请求 GitHub API。
 
 ### 制作 macOS 安装盘
 
@@ -186,7 +186,7 @@ PATH="$PWD/dist/dmg-env/bin:$PATH" npm run dmg
 
 ### 代码位置
 
-应用使用 Rust、Tauri 2、TypeScript 和 SQLite。官网由 GitHub Pages 直接部署 `main` 分支的 `docs/`，不需要单独构建。
+应用使用 Rust、Tauri 2、TypeScript 和 SQLite。官网源码在 `docs/`，推送官网改动到 `main` 或发布新版后会通过 GitHub Actions 部署至 GitHub Pages。也可手动运行 Website 工作流。
 
 - `crates/extract` 是独立的 Rust 解析库，域名和关键词表在 `src/rules.rs`。
 - `src-tauri/src` 管理原生窗口、剪贴板、macOS 菜单栏、Windows 托盘、后台解析队列与存储。
