@@ -653,3 +653,91 @@ dialog:has(.work-form.wide) {
   max-width: 100%;
   margin-top: 0;
 }
+
+.bridge-panel .bridge-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  margin: 14px 0;
+  background: var(--soft);
+}
+.bridge-panel .bridge-state strong,
+.bridge-panel .bridge-state small {
+  display: block;
+}
+.bridge-panel .bridge-state small {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.bridge-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.bridge-dot.on {
+  background: #2f9e6f;
+  box-shadow: 0 0 0 4px rgba(47, 158, 111, 0.16);
+}
+.bridge-token {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px dashed #a9c9e6;
+  border-radius: 11px;
+  background: #f6fbff;
+  margin: 12px 0;
+}
+.bridge-token span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.bridge-token code {
+  font-size: 13px;
+  word-break: break-all;
+  color: var(--deep);
+  user-select: all;
+}
+.bridge-reset {
+  margin-right: auto;
+  color: var(--sub);
+}
+
+.bridge-pair {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #b8d8f5;
+  border-radius: 11px;
+  background: #f4faff;
+  margin: 14px 0 10px;
+}
+.bridge-pair .primary {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bridge-pair span {
+  font-size: 12px;
+  color: var(--sub);
+  line-height: 1.6;
+}
+
+.inline-hamster {
+  width: 18px;
+  height: 18px;
+  vertical-align: -4px;
+  margin-right: 5px;
+  border-radius: 5px;
+}

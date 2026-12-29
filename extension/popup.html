@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>赛博仓鼠</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --accent: #0869d8;
+        --deep: #0655b3;
+        --tint: #dbeeff;
+        --ink: #142c48;
+        --sub: #405976;
+        --muted: #607289;
+        --line: #dae6f1;
+        --soft: #f1f6fb;
+        --ok: #2f9e6f;
+        --danger: #be3846;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        width: 320px;
+        background: #fff;
+        color: var(--ink);
+        font: 13px/1.55 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei UI',
+          sans-serif;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 14px 16px 12px;
+        border-bottom: 1px solid var(--line);
+      }
+      .head img:not(.hamster) {
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+      }
+      .head .hamster {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: #f4faff;
+        border: 1px solid #d6e7f7;
+        padding: 2px;
+        box-sizing: border-box;
+      }
+      .head strong {
+        display: block;
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .head small {
+        display: block;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .state {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 16px;
+        background: var(--soft);
+        font-size: 12px;
+        color: var(--sub);
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--muted);
+        flex: none;
+      }
+      .dot.on {
+        background: var(--ok);
+        box-shadow: 0 0 0 3px rgba(47, 158, 111, 0.16);
+      }
+      .page {
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--line);
+      }
+      .page .url {
+        color: var(--muted);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .page .title {
+        margin-top: 3px;
+        font-size: 13px;
+        overflow: hidden;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        padding: 12px 16px;
+      }
+      button {
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: #fff;
+        color: var(--ink);
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: var(--soft);
+      }
+      button.primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #fff;
+        flex: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      .btn-hamster {
+        width: 18px;
+        height: 18px;
+        border-radius: 5px;
+        background: #fff;
+        padding: 1px;
+        box-sizing: border-box;
+      }
+      button.primary:hover {
+        background: var(--deep);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .message {
+        padding: 0 16px 12px;
+        font-size: 12px;
+        color: var(--muted);
+        min-height: 18px;
+      }
+      .message.ok {
+        color: var(--ok);
+      }
+      .message.error {
+        color: var(--danger);
+      }
+      .foot {
+        display: flex;
+        justify-content: space-between;
+        padding: 10px 16px;
+        border-top: 1px solid var(--line);
+        background: #fafcfe;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .foot button {
+        height: 24px;
+        padding: 0 8px;
+        font-size: 11px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="head">
+      <img class="hamster" src="assets/cyber_hamster_pocket.gif" alt="" />
+      <div>
+        <strong>赛博仓鼠</strong>
+        <small>悬停网页链接即可一键收藏</small>
+      </div>
+    </div>
+    <div class="state" aria-live="polite">
+      <span id="dot" class="dot"></span>
+      <span id="state-text">检查连接中…</span>
+    </div>
+    <div class="page">
+      <div id="page-url" class="url"></div>
+      <div id="page-title" class="title"></div>
+    </div>
+    <div class="actions">
+      <button id="save" class="primary"><img class="btn-hamster" src="assets/cyber_hamster_pocket.gif" alt="" />收藏当前页面</button>
+      <button id="sync">同步</button>
+    </div>
+    <div id="message" class="message" role="status"></div>
+    <div class="foot">
+      <span id="count"></span>
+      <button id="options">连接设置</button>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

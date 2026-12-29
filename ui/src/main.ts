@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { resultsView } from './results'
 import { changedEdits, duplicateGroups, linkInput, samples, scopes, visibleItems } from './model'
-import type { Added, Bookmark, Filter, Metadata, Preferences } from './model'
+import type { Added, Bookmark, BridgeStatus, Filter, Metadata, Preferences } from './model'
 import * as v from './view'
 import './style.css'
 import { AIConfig } from './ai'
@@ -35,7 +35,7 @@ async function popup() {
       return
     }
     app.innerHTML = `<main class="clip-card" aria-labelledby="clip-title">
-      <img width="38" src="/mark.png" alt="">
+      <img width="38" src="/hamster-pocket.gif" alt="">
       <div class="clip-content"><h1 class="ellipsis" id="clip-title">收藏来自「${v.esc(link.site)}」的链接？</h1>
         <div class="ellipsis clip-url">${v.esc(link.video?.caption || displayURL(link.url))}</div></div>
       <div class="clip-actions"><span class="ellipsis">${v.icon('Folder', 14)}${v.esc(link.category)}</span>
@@ -260,8 +260,10 @@ function navigate(next: Filter = home) {
   render()
   $('#results').scrollTop = 0
 }
-async function inspect(input: HTMLInputElement) {
-  const info = input.form!.querySelector<HTMLElement>('.under-input')!
+async function openBridge() {
+  openModal(v.bridgePanel(await invoke<BridgeStatus>('bridge_status')))
+}
+async function inspect(input: HTMLInputElement) {  const info = input.form!.querySelector<HTMLElement>('.under-input')!
   const value = input.value
   info.replaceChildren()
   if (!value.trim()) return
@@ -415,6 +417,21 @@ async function act(button: HTMLButtonElement) {
       return togglePreference(key as keyof Preferences)
     case 'settings':
       openModal(v.settings(prefs, ai.current))
+      break
+    case 'bridge':
+      await openBridge()
+      break
+    case 'bridge-pair':
+      await invoke('pair_browser')
+      toast('已打开浏览器配对页，扩展会自动连接')
+      break
+    case 'bridge-copy':
+      await invoke('copy_bridge_token')
+      toast('已复制连接码')
+      break
+    case 'bridge-reset':
+      openModal(v.bridgePanel(await invoke<BridgeStatus>('reset_bridge_token')))
+      toast('已重置连接码，请在扩展中重新粘贴')
       break
     case 'sidebar':
       app.classList.toggle('collapsed')

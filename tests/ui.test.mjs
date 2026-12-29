@@ -256,6 +256,26 @@ async function boot(t, options = {}) {
               return { ...make(1), url: 'https://example.com/resource?token=hidden#fragment' }
             case 'dismiss':
               return
+            case 'bridge_status':
+              return {
+                connected: false,
+                port: 47821,
+                token: 'demo-token-123',
+                last_seen: 0,
+                extension_version: null,
+              }
+            case 'copy_bridge_token':
+              return
+            case 'pair_browser':
+              return
+            case 'reset_bridge_token':
+              return {
+                connected: false,
+                port: 47821,
+                token: 'new-token-456',
+                last_seen: 0,
+                extension_version: null,
+              }
             default:
               throw new Error('Unexpected command ' + cmd)
           }
@@ -589,6 +609,23 @@ test('settings changes keep keyboard focus and cannot replace a newly opened dia
   assert.equal(await page.getByRole('dialog', { name: '添加链接' }).count(), 1)
   assert.equal(await page.inputValue('#url'), 'https://example.org/draft')
   assert.equal(await page.evaluate(() => document.activeElement.id), 'url')
+})
+
+test('browser extension panel shows the connection code and can pair, copy or reset it', async (t) => {
+  const page = await boot(t)
+  await page.keyboard.press('Control+,')
+  await page.getByRole('dialog', { name: '设置' }).getByRole('button', { name: /连接扩展/ }).click()
+  const panel = page.getByRole('dialog', { name: '浏览器扩展' })
+  await panel.waitFor()
+  assert.equal(await panel.locator('#bridge-token').textContent(), 'demo-token-123')
+  assert.match(await panel.textContent(), /等待扩展连接/)
+  await panel.getByRole('button', { name: /一键连接浏览器/ }).click()
+  assert.equal(await page.evaluate(() => fixture.calls.filter((c) => c.cmd === 'pair_browser').length), 1)
+  await panel.getByRole('button', { name: /复制连接码/ }).click()
+  assert.equal(await page.evaluate(() => fixture.calls.filter((c) => c.cmd === 'copy_bridge_token').length), 1)
+  await panel.getByRole('button', { name: /重置连接码/ }).click()
+  await page.waitForFunction(() => document.querySelector('#bridge-token')?.textContent === 'new-token-456')
+  assert.equal(await page.evaluate(() => fixture.calls.filter((c) => c.cmd === 'reset_bridge_token').length), 1)
 })
 
 test('keyboard users can edit a bookmark and cancel deletion without losing focus', async (t) => {

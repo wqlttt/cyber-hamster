@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod bridge;
 mod clipboard;
 mod desktop;
 mod messages;
@@ -278,6 +279,59 @@ fn copy_link(app: AppHandle, db: State<Library>, id: i64) -> Result<()> {
 }
 
 #[tauri::command]
+fn bridge_status(window: WebviewWindow, db: State<Library>) -> Result<store::bridge::BridgeStatus> {
+    main_only(&window)?;
+    db.bridge_status()
+}
+
+#[tauri::command]
+fn copy_bridge_token(app: AppHandle, window: WebviewWindow, db: State<Library>) -> Result<()> {
+    main_only(&window)?;
+    let token = db.bridge_token()?;
+    clipboard::copy(&app, &token)
+}
+
+#[tauri::command]
+fn reset_bridge_token(
+    window: WebviewWindow,
+    db: State<Library>,
+) -> Result<store::bridge::BridgeStatus> {
+    main_only(&window)?;
+    db.reset_bridge_token()?;
+    db.bridge_status()
+}
+
+/// Open the local pairing page in the default browser. The connection code
+/// travels in the URL fragment, which the browser never sends to the server.
+#[tauri::command]
+fn pair_browser(window: WebviewWindow, db: State<Library>) -> Result<()> {
+    main_only(&window)?;
+    let token = db.bridge_token()?;
+    let url = format!(
+        "http://127.0.0.1:{}/pair#token={token}",
+        store::bridge::BRIDGE_PORT
+    );
+    #[cfg(windows)]
+    return windows::open(&url);
+    #[cfg(not(windows))]
+    {
+        let program = if cfg!(target_os = "macos") {
+            "/usr/bin/open"
+        } else {
+            "xdg-open"
+        };
+        let status = std::process::Command::new(program)
+            .arg(&url)
+            .status()
+            .map_err(|_| "无法启动浏览器")?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| "未能打开浏览器，请检查默认浏览器".to_owned())
+    }
+}
+
+#[tauri::command]
 fn open_link(db: State<Library>, id: i64) -> Result<()> {
     let url = identify(&db.get(id)?.data.url)?.url;
     #[cfg(windows)]
@@ -340,6 +394,7 @@ fn main() {
             app.manage(profiles::Profiles::open(&dir.join("profiles.sqlite3"))?);
             desktop::start(app.handle().clone(), dir.join("backups"));
             clipboard::start(app.handle().clone(), prefs.monitor);
+            bridge::start(app.handle().clone());
             // Both webviews invoke commands on load. Register their state first,
             // and don't expose a partially initialized window to the user.
             for config in &app.config().app.windows {
@@ -404,6 +459,10 @@ fn main() {
             cover,
             attach_cover,
             copy_link,
+            bridge_status,
+            copy_bridge_token,
+            reset_bridge_token,
+            pair_browser,
             open_link
         ])
         .build(tauri::generate_context!())

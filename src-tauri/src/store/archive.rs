@@ -88,7 +88,7 @@ fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Record> {
         model: item.summary_model,
         source: item.summary_source,
         cover: row
-            .get::<_, Option<Vec<u8>>>(17)?
+            .get::<_, Option<Vec<u8>>>(18)?
             .map(|v| STANDARD.encode(v)),
     })
 }
@@ -179,18 +179,20 @@ impl Record {
             .transpose()
             .map_err(|_| INVALID)?;
         let affected=tx.execute(
-            "INSERT INTO links(id,url,meta,starred,saved,status,note,edited,cover,collection_id,health,checked_at)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO NOTHING",
+            "INSERT INTO links(id,url,meta,starred,saved,status,note,edited,cover,collection_id,health,checked_at,updated_at)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO NOTHING",
             params![
                 original_id, self.data.url, json(&self.data)?, self.starred,
                 self.saved, self.status, self.note, self.edited, cover, folder,
-                self.health, self.checked_at
+                self.health, self.checked_at, now_ms()
             ],
         ).map_err(db_error)?;
         if affected == 0 {
             return Ok(None);
         }
         let id = tx.last_insert_rowid();
+        tx.execute("DELETE FROM tombstones WHERE url=?", [&self.data.url])
+            .map_err(db_error)?;
         if self.summary.is_some() {
             tx.execute(
                 "INSERT INTO summaries(link_id,summary,model,source,running) VALUES(?,?,?,?,0)",
@@ -420,6 +422,7 @@ impl Library {
         let tx = db.db.transaction().map_err(db_error)?;
         if replace {
             tx.execute("DELETE FROM links", []).map_err(db_error)?;
+            tx.execute("DELETE FROM tombstones", []).map_err(db_error)?;
             // Delete leaves first to respect RESTRICT without flattening equal names.
             for _ in 0..6 {
                 let count = tx
@@ -504,6 +507,12 @@ impl Library {
                 .map_err(db_error)?;
                 tx.execute("DELETE FROM links WHERE id=?", [id])
                     .map_err(db_error)?;
+                tx.execute(
+                    "INSERT INTO tombstones(url,deleted_at) VALUES(?,?)
+                     ON CONFLICT(url) DO UPDATE SET deleted_at=excluded.deleted_at",
+                    params![row.data.url, now_ms()],
+                )
+                .map_err(db_error)?;
             }
         }
         tx.commit().map_err(db_error)?;

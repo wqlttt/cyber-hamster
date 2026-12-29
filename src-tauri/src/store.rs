@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod bridge;
 #[cfg(test)]
 #[path = "store/tests.rs"]
 mod desktop_tests;
@@ -15,6 +16,32 @@ use std::sync::{Mutex, MutexGuard};
 use tokio::sync::watch;
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Milliseconds since the Unix epoch. Sync cursors and last-write-wins timestamps use this.
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// Clean user-entered tags the same way manual edits do.
+pub(crate) fn clean_tags(input: &[String]) -> Result<Vec<String>> {
+    let mut tags = Vec::new();
+    for raw in input {
+        let tag = raw.trim().trim_start_matches('#').trim().to_string();
+        if tag.chars().count() > 64 {
+            return Err("每个标签最多 64 个字".into());
+        }
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    if tags.len() > 24 {
+        return Err("每条收藏最多 24 个标签".into());
+    }
+    Ok(tags)
+}
 
 pub struct Library {
     state: Mutex<State>,
@@ -181,6 +208,8 @@ pub struct Bookmark {
     pub sync_error: Option<String>,
     pub custom_cover: bool,
     pub custom_caption: bool,
+    /// Last local change in milliseconds since the epoch. Used by the extension bridge.
+    pub updated_at: i64,
     pub summary: Option<String>,
     pub summary_model: Option<String>,
     pub summary_source: Option<String>,
@@ -264,6 +293,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
         sync_error: None,
         custom_cover: edited & CUSTOM_COVER != 0,
         custom_caption: edited & CUSTOM_CAPTION != 0,
+        updated_at: row.get(17)?,
         summary: row.get(7)?,
         summary_model: row.get(8)?,
         summary_source: row.get(13)?,
@@ -274,7 +304,7 @@ fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
 }
 
 const SELECT: &str = "SELECT id,meta,starred,saved,status,note,cover IS NOT NULL,
-    s.summary,s.model,coalesce(s.running,0),s.error,edited,coalesce(s.retry_text,0),s.source,collection_id,health,checked_at
+    s.summary,s.model,coalesce(s.running,0),s.error,edited,coalesce(s.retry_text,0),s.source,collection_id,health,checked_at,updated_at
     FROM links LEFT JOIN summaries AS s ON s.link_id=links.id";
 
 fn find(db: &Connection, id: i64) -> Result<Bookmark> {
@@ -336,6 +366,28 @@ impl Library {
                 .map_err(db_error)?;
         }
         group::migrate(&db)?;
+        // Local change timestamps for the browser extension bridge. Older rows
+        // start from their saved second so the first full sync includes them.
+        if !db
+            .column_exists(None, "links", "updated_at")
+            .map_err(db_error)?
+        {
+            db.execute_batch(
+                "ALTER TABLE links ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+                 UPDATE links SET updated_at = saved * 1000 WHERE updated_at = 0;",
+            )
+            .map_err(db_error)?;
+        }
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tombstones(
+               url TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS bridge_meta(
+               id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL,
+               last_seen INTEGER NOT NULL DEFAULT 0, extension_version TEXT
+             );",
+        )
+        .map_err(db_error)?;
         // Older failures have no trustworthy stage. Don't guess it from translated text.
         if !db
             .column_exists(None, "summaries", "retry_text")
@@ -468,11 +520,15 @@ impl Library {
         let status = "local";
         let created = db
             .execute(
-                "INSERT INTO links(url,meta,status,collection_id) VALUES(?,?,?,?) ON CONFLICT(url) DO NOTHING",
-                params![data.url, json(&data)?, status,folder],
+                "INSERT INTO links(url,meta,status,collection_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(url) DO NOTHING",
+                params![data.url, json(&data)?, status, folder, now_ms()],
             )
             .map_err(db_error)?
             > 0;
+        if created {
+            db.execute("DELETE FROM tombstones WHERE url=?", [&data.url])
+                .map_err(db_error)?;
+        }
         let mut item = db
             .query_row(&format!("{SELECT} WHERE url=?"), [data.url], decode)
             .map_err(db_error)?;
@@ -507,8 +563,8 @@ impl Library {
                 });
             let tx = db.db.transaction().map_err(db_error)?;
             tx.execute(
-                "UPDATE links SET meta=? WHERE id=?",
-                params![json(&item.data)?, item.id],
+                "UPDATE links SET meta=?,updated_at=? WHERE id=?",
+                params![json(&item.data)?, now_ms(), item.id],
             )
             .map_err(db_error)?;
             if reset {
@@ -696,8 +752,8 @@ impl Library {
                 changed = true;
             }
             db.execute(
-                "UPDATE links SET meta=?, status='ready' WHERE id=?",
-                params![json(&meta)?, id],
+                "UPDATE links SET meta=?, status='ready',updated_at=? WHERE id=?",
+                params![json(&meta)?, now_ms(), id],
             )
             .map_err(db_error)?;
         } else {
@@ -785,8 +841,8 @@ impl Library {
             }
         }
         tx.execute(
-            "UPDATE links SET meta=?,note=?,edited=(edited|?) WHERE id=?",
-            params![json(&meta)?, note.trim(), mask, id],
+            "UPDATE links SET meta=?,note=?,edited=(edited|?),updated_at=? WHERE id=?",
+            params![json(&meta)?, note.trim(), mask, now_ms(), id],
         )
         .map_err(db_error)?;
         Ok(mask)
@@ -806,8 +862,8 @@ impl Library {
     pub fn set_star(&self, id: i64, starred: bool) -> Result<()> {
         self.db()?
             .execute(
-                "UPDATE links SET starred=? WHERE id=?",
-                params![starred, id],
+                "UPDATE links SET starred=?,updated_at=? WHERE id=?",
+                params![starred, now_ms(), id],
             )
             .map_err(db_error)?;
         Ok(())

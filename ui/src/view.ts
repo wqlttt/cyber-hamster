@@ -59,9 +59,11 @@ import {
   CircleAlert,
   CheckCheck,
   LockKeyhole,
+  Puzzle,
+  KeyRound,
 } from 'lucide'
 import { categories, dateLabel, disclosure, healthLabels, matches, samples, scopes } from './model'
-import type { Bookmark as Entry, Filter, Metadata, Preferences, Profile } from './model'
+import type { Bookmark as Entry, BridgeStatus, Filter, Metadata, Preferences, Profile } from './model'
 
 const windows = navigator.platform.startsWith('Win')
 const shortcut = (key: string) => (windows ? 'Ctrl+' + key : '⌘ ' + key)
@@ -128,6 +130,8 @@ const glyphs = {
   CircleAlert,
   CheckCheck,
   LockKeyhole,
+  Puzzle,
+  KeyRound,
 }
 type Icon = keyof typeof glyphs
 export function icon(name: Icon, size = 17) {
@@ -501,7 +505,43 @@ export function settings(prefs: Preferences, profile?: Profile) {
    <button class="secondary" data-action="configure-ai">管理服务${icon('ChevronRight', 14)}</button></div>
    <div class="option"><div><strong>收藏数据</strong><p>导入链接、检查重复或失效、管理回收站和本地备份。</p></div>
     <button class="secondary" data-action="lib-tools">数据管理${icon('ChevronRight', 14)}</button></div>
+   <div class="option"><div><strong>浏览器扩展</strong><p>在网页上悬停链接即可一键收藏，扩展与桌面端双向同步标签和笔记。</p></div>
+    <button class="secondary" data-action="bridge">连接扩展${icon('ChevronRight', 14)}</button></div>
    <p class="privacy">${icon('LockKeyhole', 16)}收藏保存在本机。根据读取设置，AI 服务会收到正文、网址、网站简介或视频文案。</p>
    <p class="footnote">关闭窗口后仍在后台运行。${windows ? '单击系统托盘图标可重新打开，右键可完全退出。' : '按 ⌘ Q 完全退出。'}</p>
    </section>`
+}
+export function bridgePanel(status: BridgeStatus) {
+  const seen = status.last_seen
+    ? new Date(status.last_seen).toLocaleString('zh-CN', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : ''
+  return `<section class="work-form wide bridge-panel">
+    <div class="dialog-title"><div class="work-title">${iconButton('settings', 'ArrowLeft', '返回')}<h2>浏览器扩展</h2></div>${close()}</div>
+    <p class="work-hint"><img class="inline-hamster" src="/hamster-pocket.gif" alt="">安装配套扩展后，悬停网页链接即可一键收藏，标签和笔记与桌面端双向同步。</p>
+    <div class="bridge-state">
+      <span class="bridge-dot ${status.connected ? 'on' : ''}"></span>
+      <div><strong>${status.connected ? '扩展已连接' : '等待扩展连接'}</strong>
+      <small>${status.connected ? `最近活动 ${esc(seen)}${status.extension_version ? ` · 扩展 v${esc(status.extension_version)}` : ''}` : '扩展会定时检查本地连接，也可在扩展设置中手动同步。'}</small></div>
+    </div>
+    <div class="bridge-pair">
+      <button type="button" class="primary" data-action="bridge-pair">${icon('Puzzle', 15)}一键连接浏览器</button>
+      <span>在浏览器中打开配对页，扩展会自动读取并保存连接码。</span>
+    </div>
+    <div class="bridge-token">
+      <div><span>手动连接码</span><code id="bridge-token">${esc(status.token)}</code></div>
+      <button type="button" class="secondary" data-action="bridge-copy">${icon('Copy', 15)}复制连接码</button>
+    </div>
+    <p class="work-hint">也可以手动配对：在扩展的「连接设置」页粘贴上面的连接码。连接码只保存在本机，用于扩展与本机服务通信（127.0.0.1:${status.port}）。</p>
+    <h3 class="section-name">安装扩展</h3>
+    <p class="work-hint">在 Chrome、Edge 或 Firefox 中打开扩展管理页，启用「开发者模式」，选择「加载已解压的扩展程序」，指向仓库的 <code>extension/</code> 目录（或先运行 <code>npm run build:extension</code> 生成 <code>extension/dist/</code>）。</p>
+    <div class="dialog-actions">
+      <button type="button" class="text bridge-reset" data-action="bridge-reset">${icon('KeyRound', 14)}重置连接码</button>
+      <button type="button" class="secondary" data-action="close">关闭</button>
+    </div>
+  </section>`
 }

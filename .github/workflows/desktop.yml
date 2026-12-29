@@ -57,6 +57,13 @@ jobs:
       - name: Build the Windows app
         if: runner.os == 'Windows'
         run: npm run build
+      - name: Build the browser extension
+        run: npm run build:extension
+      - name: Copy the extension package to release
+        shell: bash
+        run: |
+          mkdir -p release
+          cp dist/CyberHamster-Extension.zip release/CyberHamster-Extension.zip
       - name: Install and reopen the Windows app
         if: runner.os == 'Windows'
         shell: pwsh

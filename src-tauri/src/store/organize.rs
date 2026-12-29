@@ -49,8 +49,8 @@ impl Library {
                 // Bits 0..2 indicate human edits, 3..4 video edits and 5..7 AI
                 // values. Re-running the model may only replace its own work.
                 db.execute(
-                    "UPDATE links SET meta=?,edited=(edited|?) WHERE id=?",
-                    params![json(&data)?, fields << 5, task.id],
+                    "UPDATE links SET meta=?,edited=(edited|?),updated_at=? WHERE id=?",
+                    params![json(&data)?, fields << 5, now_ms(), task.id],
                 )
                 .map_err(db_error)?;
             }

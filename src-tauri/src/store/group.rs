@@ -244,7 +244,10 @@ impl Library {
                 }
                 Bulk::Star { value } => {
                     if tx
-                        .execute("UPDATE links SET starred=? WHERE id=?", params![value, id])
+                        .execute(
+                            "UPDATE links SET starred=?,updated_at=? WHERE id=?",
+                            params![value, now_ms(), id],
+                        )
                         .map_err(db_error)?
                         == 0
                     {
@@ -255,8 +258,8 @@ impl Library {
                 Bulk::Collection { id: folder } => {
                     if tx
                         .execute(
-                            "UPDATE links SET collection_id=? WHERE id=?",
-                            params![folder, id],
+                            "UPDATE links SET collection_id=?,updated_at=? WHERE id=?",
+                            params![folder, now_ms(), id],
                         )
                         .map_err(db_error)?
                         == 0
@@ -330,18 +333,21 @@ impl Library {
             let data = clean_draft(&mut draft)?;
             let added = tx
                 .execute(
-                    "INSERT INTO links(url,meta,status,note,edited,collection_id)
-                 VALUES(?,?,'local',?,?,?) ON CONFLICT(url) DO NOTHING",
+                    "INSERT INTO links(url,meta,status,note,edited,collection_id,updated_at)
+                 VALUES(?,?,'local',?,?,?,?) ON CONFLICT(url) DO NOTHING",
                     params![
                         data.url,
                         json(&data)?,
                         draft.note,
                         i32::from(!draft.title.is_empty()),
-                        folder
+                        folder,
+                        now_ms()
                     ],
                 )
                 .map_err(db_error)?;
             if added > 0 {
+                tx.execute("DELETE FROM tombstones WHERE url=?", [&data.url])
+                    .map_err(db_error)?;
                 created.push((tx.last_insert_rowid(), data.url));
             }
         }

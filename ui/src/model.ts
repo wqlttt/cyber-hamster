@@ -40,6 +40,13 @@ export type Bookmark = Metadata & {
 }
 export type Added = { item: Bookmark; created: boolean }
 export type Preferences = { monitor: boolean; online: boolean }
+export type BridgeStatus = {
+  connected: boolean
+  port: number
+  token: string
+  last_seen: number
+  extension_version: string | null
+}
 export const categories = [
   '知识学习',
   '开发技术',

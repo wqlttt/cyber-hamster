@@ -14,6 +14,7 @@
 | Windows 10 / 11 x64 | [免安装版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-Windows-x64-Portable.zip) | 完整解压后运行 `CyberHamster.exe` |
 | macOS 12 或更高版本 | [通用版 · DMG（推荐）](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-macOS-universal.dmg) | 打开 DMG，把 `CyberHamster` 拖入「应用程序」，支持 Apple 芯片和 Intel |
 | macOS 12 或更高版本 | [通用版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-macOS-universal.zip) | 解压后把 `CyberHamster.app` 拖入「应用程序」，与 DMG 内的 App 相同 |
+| Chrome / Edge（Windows 与 macOS） | [浏览器扩展 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-Extension.zip) | 解压后在扩展管理页开启「开发者模式」，选择「加载已解压的扩展程序」指向解压目录 |
 
 Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中文和英文，应用界面为简体中文。Windows 版未签名，macOS 版使用临时签名，未经 Apple 公证。系统可能提示未知发布者或阻止打开。[下载 SHA-256 校验文件](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/SHA256SUMS.txt)
 
@@ -38,6 +39,17 @@ Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中
 | 完全退出 | ⌘Q | 右键单击托盘图标，选择「完全退出」 |
 
 关闭主窗口后仍在后台运行。收藏只保存在本机，暂不提供跨设备同步。
+
+## 浏览器扩展：一键收藏网页
+
+配套浏览器扩展在网页上提供类似 UTags 的悬停标签：把鼠标移到链接、帖子标题或用户上，右侧出现仓鼠图标，点击即收藏到赛博仓鼠并显示结果卡片，可撤销；标签和笔记在扩展与桌面端**双向同步**（按毫秒时间戳后写入者生效）。在桌面端修改后，扩展每 30 秒刷新悬停标签。
+
+1. 在桌面端打开「设置 → 浏览器扩展」，点击「一键连接浏览器」，默认浏览器会打开配对页，扩展自动保存连接码；也可以复制连接码手动粘贴到扩展的「连接设置」页。桌面端在本机 `127.0.0.1:47821` 提供仅限回环访问的本地服务，连接码用于鉴权。
+2. 获取扩展：从 [Release](https://github.com/wqlttt/cyber-hamster/releases) 下载 `CyberHamster-Extension.zip` 并解压，或在仓库根目录运行 `npm run build:extension` 生成 `dist/CyberHamster-Extension.zip`（同时保留 `extension/dist/`）。在 Chrome / Edge 的扩展管理页启用「开发者模式」，选择「加载已解压的扩展程序」指向解压目录或 `extension/dist/`。
+3. 打开扩展的「选项」可确认连接状态、手动同步或开关悬停收藏。
+4. 在任意网页悬停链接，点击仓鼠图标立即收藏，右下角显示结果卡片并可「撤销」；已收藏的链接显示绿色 ✓，再次点击会静默取消收藏（移入桌面端回收站）。工具栏弹窗可收藏当前页面。桌面端未运行时，扩展会先暂存收藏，恢复后自动同步。
+
+扩展复用 UTags 的站点规则思路，内置 V2EX、GitHub、YouTube、Bilibili、知乎、掘金、Hacker News、Reddit、X、微博、抖音、小红书、豆瓣等站点规则，其他网页的链接也可悬停收藏。连接码可在桌面端「设置 → 浏览器扩展 → 重置连接码」重新生成。当前提供 Chrome / Edge 的 Manifest V3 版本，Windows 与 macOS 均可使用。
 
 ## 批量整理
 
@@ -127,6 +139,7 @@ CH_BASE_URL='https://api.example.com' ./examples/summarize.sh
 - 总结、生成依据和模型名称保存在收藏库里，完整的提取正文不单独存储。模型服务配置和自定义提示保存在同一目录的 `profiles.sqlite3`。
 - API Key 默认只在本次运行的内存中保留，完全退出后需要重新填写。在「AI 配置」中编辑对应服务，可选择将 Key 保存到 macOS 钥匙串或 Windows 凭据管理器。Key 不写入 SQLite 或收藏备份，更换服务请求地址后需要重新填写。
 - 完全相同的规范化网址只存一份。编辑表单只提交改动的字段。重新解析会保留手动改过的标题、分类、标签、文案及封面。后台写入失败可在详情中查看并重试。
+- 浏览器扩展桥接服务只监听 `127.0.0.1:47821`，除 `/ping` 外所有接口都需要连接码。连接码保存在本机 `library.sqlite3` 的 `bridge_meta` 表中，不会随备份导出。扩展只把收藏网址、标题、标签和笔记发送到本机服务，不上传第三方；删除收藏时会在本地记录墓碑时间戳，用于让扩展移除对应悬停标签。
 
 ## 开发与测试
 
@@ -145,13 +158,15 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 npx playwright install chromium
 npm run test:ui
+npm run build:extension
 npm run build
 ```
 
 - `npm test` 运行 Rust 和前端逻辑测试。模拟 AI 网关需要在本机回环地址监听，不使用真实服务或密钥。可选的 `cargo test --workspace --locked -- --ignored --test-threads=1` 会串行测试 macOS 临时剪贴板和维基百科、GitHub、Figma 和 Designeer 的公开网页及预览图。外站响应速度和访问限制会影响结果。
 - `npm run test:ui` 使用 Playwright 在独立浏览器里测试打包后的界面。测试模拟 Tauri 通信，含 5,000 条收藏、启动期间更新、编辑冲突、批量导入、拖放与多选、备份和恢复、AI 任务、密钥状态及剪贴板弹窗。设置 `UI_ENGINE=webkit` 可改用已安装的 WebKit。
 - `npm run build` 在 macOS 生成 `dist/CyberHamster.app` 并验证临时签名，未作 Apple 公证。Windows 生成当前用户安装包 `dist/CyberHamster_*_x64-setup.exe`（x64 构建）和免安装的 `dist/CyberHamster.exe`。如果还生成了 `WebView2Loader.dll`，直接运行时请把它与程序放在同一目录。Windows 默认不签名。参考 [Tauri Windows 安装程序](https://v2.tauri.app/distribute/windows-installer/)。
-- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 [Desktop checks](.github/workflows/desktop.yml) 在 macOS 和 Windows 上执行检查。Windows 会分别验证安装版与免安装版的主窗口隐藏和再次启动恢复。`main` 的代码变更及手动触发的构建会保留 7 天下载包，macOS 同时提供通用版 DMG 和 ZIP，Windows 包括安装包和免安装版。
+- `npm run build:extension` 用 esbuild 把扩展打包到 `extension/dist/`，并生成仅含加载所需文件的 `dist/CyberHamster-Extension.zip`。工作流 [Desktop checks](.github/workflows/desktop.yml) 会把该 ZIP 一并放入 `release/` 上传为构建产物。
+- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 [Desktop checks](.github/workflows/desktop.yml) 在 macOS 和 Windows 上执行检查。Windows 会分别验证安装版与免安装版的主窗口隐藏和再次启动恢复。`main` 的代码变更及手动触发的构建会保留 7 天下载包，macOS 同时提供通用版 DMG 和 ZIP，Windows 包括安装包和免安装版，两端都附带浏览器扩展 ZIP。
 
 ### 制作 macOS 安装盘
 
@@ -180,3 +195,5 @@ PATH="$PWD/dist/dmg-env/bin:$PATH" npm run dmg
 - `crates/extract` 是独立的 Rust 解析库，域名和关键词表在 `src/rules.rs`。
 - `src-tauri/src` 管理原生窗口、macOS 与 Windows 剪贴板、Windows 托盘、后台解析队列与存储。
 - `ui/src` 包含收藏夹界面、交互和筛选逻辑。`ui/public` 存放小图标和海岸插画，图标源文件为 `assets/hamster.png`。
+- `extension/` 是配套的浏览器扩展（Manifest V3），`src/shared.js` 负责 URL 规范化，`src/content.js` 实现悬停收藏、结果卡片与再次点击取消收藏，`src/background.js` 负责与本地桥接同步和离线队列，`src/options.js`、`options.html`、`src/popup.js` 与 `popup.html` 提供连接设置和工具栏弹窗。`npm run build:extension` 用 esbuild 打包到 `extension/dist/`，并用 `scripts/package-extension.mjs` 生成发布用 ZIP。
+- `src-tauri/src/bridge.rs` 与 `src-tauri/src/store/bridge.rs` 实现仅监听回环地址的本地桥接服务，使用连接码鉴权，提供 `/ping`、`/status`、`/save`、`/sync` 与 `/bookmarks` 接口。

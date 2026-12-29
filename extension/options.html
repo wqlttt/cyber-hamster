@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>赛博仓鼠 · 扩展设置</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --accent: #0869d8;
+        --deep: #0655b3;
+        --tint: #dbeeff;
+        --ink: #142c48;
+        --sub: #405976;
+        --muted: #607289;
+        --line: #dae6f1;
+        --soft: #f1f6fb;
+        --ok: #2f9e6f;
+        --danger: #be3846;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #f6f9fc;
+        color: var(--ink);
+        font: 14px/1.6 -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', 'Microsoft YaHei UI',
+          sans-serif;
+      }
+      main {
+        max-width: 640px;
+        margin: 0 auto;
+        padding: 36px 20px 60px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 18px;
+      }
+      header .mark {
+        width: 52px;
+        height: 52px;
+        border-radius: 14px;
+        background: #fff;
+        border: 1px solid #d6e7f7;
+        padding: 4px;
+        box-shadow: 0 4px 12px rgba(22, 60, 114, 0.1);
+      }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: -0.4px;
+      }
+      header small {
+        display: block;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 400;
+      }
+      section {
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 18px 20px;
+        margin-bottom: 14px;
+      }
+      h2 {
+        margin: 0 0 10px;
+        font-size: 15px;
+        font-weight: 650;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        color: var(--sub);
+        margin-top: 10px;
+      }
+      input[type='text'],
+      input[type='password'],
+      input[type='number'] {
+        width: 100%;
+        margin-top: 5px;
+        padding: 9px 11px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: #f6f9fc;
+        color: var(--ink);
+        font: inherit;
+        font-size: 13px;
+        outline: none;
+      }
+      input:focus {
+        border-color: var(--accent);
+        background: #fff;
+        box-shadow: 0 0 0 2px var(--tint);
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        margin-top: 14px;
+        flex-wrap: wrap;
+      }
+      button {
+        height: 36px;
+        padding: 0 15px;
+        border-radius: 8px;
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+        border: 1px solid var(--line);
+        background: #fff;
+        color: var(--ink);
+      }
+      button:hover {
+        background: var(--soft);
+      }
+      button.primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #fff;
+      }
+      button.primary:hover {
+        background: var(--deep);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .state {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: var(--soft);
+        margin-top: 12px;
+        font-size: 13px;
+      }
+      .state img {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        background: #fff;
+        border: 1px solid #d6e7f7;
+        padding: 2px;
+        flex: none;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: var(--muted);
+        flex: none;
+      }
+      .dot.on {
+        background: var(--ok);
+        box-shadow: 0 0 0 4px rgba(47, 158, 111, 0.16);
+      }
+      .state small {
+        color: var(--muted);
+        display: block;
+      }
+      .message {
+        font-size: 13px;
+        margin-left: 4px;
+      }
+      .message.ok {
+        color: var(--ok);
+      }
+      .message.error {
+        color: var(--danger);
+      }
+      .switch-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+      }
+      .switch-row p {
+        margin: 6px 0 0;
+        color: var(--sub);
+        font-size: 13px;
+      }
+      code {
+        background: var(--soft);
+        border-radius: 5px;
+        padding: 1px 5px;
+        font-size: 12px;
+      }
+      .sites {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 12px;
+      }
+      .sites span {
+        background: #edf5fb;
+        color: #426383;
+        border-radius: 5px;
+        padding: 2px 8px;
+        font-size: 12px;
+      }
+      footer {
+        color: var(--muted);
+        font-size: 12px;
+        text-align: center;
+        margin-top: 18px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img class="mark" src="assets/cyber_hamster_pocket.gif" alt="" />
+        <div>
+          <h1>赛博仓鼠</h1>
+          <small>悬停网页链接即可一键收藏，标签和笔记与桌面端双向同步</small>
+        </div>
+      </header>
+
+      <section>
+        <h2>连接桌面端</h2>
+        <label>连接码
+          <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴桌面端设置中的连接码" />
+        </label>
+        <label>本地端口
+          <input id="port" type="number" min="1024" max="65535" value="47821" />
+        </label>
+        <div class="row">
+          <button id="save" class="primary">保存并测试连接</button>
+          <button id="sync">立即同步</button>
+          <span id="message" class="message" role="status"></span>
+        </div>
+        <div class="state" id="state" aria-live="polite">
+          <img src="assets/cyber_hamster_pocket.gif" alt="" />
+          <div>
+            <strong id="state-title">检查中…</strong>
+            <small id="state-detail"></small>
+          </div>
+          <span id="dot" class="dot" aria-hidden="true"></span>
+        </div>
+      </section>
+
+      <section>
+        <div class="switch-row">
+          <div>
+            <h2>悬停收藏</h2>
+            <p>鼠标移到链接、帖子标题或用户上时显示仓鼠图标，点击立即收藏。</p>
+          </div>
+          <input id="enabled" type="checkbox" aria-label="启用悬停收藏" />
+        </div>
+        <div class="sites">
+          <span>V2EX</span><span>GitHub</span><span>YouTube</span><span>Bilibili</span><span>知乎</span>
+          <span>掘金</span><span>Hacker News</span><span>Reddit</span><span>X</span><span>微博</span>
+          <span>抖音</span><span>小红书</span><span>豆瓣</span><span>其他网页</span>
+        </div>
+      </section>
+
+      <footer>仅与本机 <code>127.0.0.1</code> 通信，数据保存在本地</footer>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>
