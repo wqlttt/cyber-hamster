@@ -14,7 +14,6 @@ after(async () => browser?.close())
 // IPC boundary is mocked. No access to a real clipboard, database or AI service.
 async function boot(t, options = {}) {
   const page = await browser.newPage({ viewport: { width: 1152, height: 770 } })
-  page.setDefaultTimeout(5000)
   const errors = []
   page.on('pageerror', (error) => errors.push(String(error)))
   t.after(async () => {
@@ -264,7 +263,9 @@ async function boot(t, options = {}) {
     },
     options,
   )
+  // Allow Playwright's normal navigation timeout for cold starts on Windows CI.
   await page.goto('http://app.test/' + (options.clip ? '?clip' : ''))
+  page.setDefaultTimeout(5000)
   await page.waitForSelector(options.clip ? '.clip-card' : '#total:not(:empty)')
   return page
 }
