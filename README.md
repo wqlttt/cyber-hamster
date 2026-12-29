@@ -4,18 +4,18 @@
 
 复制链接，点一下收藏。也可以一次导入浏览器书签和 Markdown 表格，把它们拖进收藏集，用关键词或拼音找回来。收藏库保存在本机，基础功能无需账号或密钥，支持 Windows 和 macOS。
 
-**[官网](https://wqlttt.github.io/cyber-hamster/)** · [v0.6.0 发布说明](https://github.com/wqlttt/cyber-hamster/releases/tag/v0.6.0) · [所有版本](https://github.com/wqlttt/cyber-hamster/releases) · [反馈问题](https://github.com/wqlttt/cyber-hamster/issues)
+**[官网](https://wqlttt.github.io/cyber-hamster/)** · [最新发布说明](https://github.com/wqlttt/cyber-hamster/releases/latest) · [所有版本](https://github.com/wqlttt/cyber-hamster/releases) · [反馈问题](https://github.com/wqlttt/cyber-hamster/issues)
 
 ## 下载
 
 | 平台 | 直接下载 | 安装方式 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [安装包 · EXE](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-Windows-x64-Setup.exe) | 按提示为当前用户安装，推荐使用 |
-| Windows 10 / 11 x64 | [免安装版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-Windows-x64-Portable.zip) | 完整解压后运行 `CyberHamster.exe` |
-| macOS 12 或更高版本 | [通用版 · DMG（推荐）](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-macOS-universal.dmg) | 打开 DMG，把 `CyberHamster` 拖入「应用程序」，支持 Apple 芯片和 Intel |
-| macOS 12 或更高版本 | [通用版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-macOS-universal.zip) | 解压后把 `CyberHamster.app` 拖入「应用程序」，与 DMG 内的 App 相同 |
+| Windows 10 / 11 x64 | [安装包 · EXE](https://github.com/wqlttt/cyber-hamster/releases/latest/download/CyberHamster-Windows-x64-Setup.exe) | 按提示为当前用户安装，推荐使用 |
+| Windows 10 / 11 x64 | [免安装版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/latest/download/CyberHamster-Windows-x64-Portable.zip) | 完整解压后运行 `CyberHamster.exe` |
+| macOS 12 或更高版本 | [通用版 · DMG（推荐）](https://github.com/wqlttt/cyber-hamster/releases/latest/download/CyberHamster-macOS-universal.dmg) | 打开 DMG，把 `CyberHamster` 拖入「应用程序」，支持 Apple 芯片和 Intel |
+| macOS 12 或更高版本 | [通用版 · ZIP](https://github.com/wqlttt/cyber-hamster/releases/latest/download/CyberHamster-macOS-universal.zip) | 解压后把 `CyberHamster.app` 拖入「应用程序」，与 DMG 内的 App 相同 |
 
-Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中文和英文，应用界面为简体中文。Windows 版未签名，macOS 版使用临时签名，未经 Apple 公证。系统可能提示未知发布者或阻止打开。[下载 SHA-256 校验文件](https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/SHA256SUMS.txt)
+Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中文和英文，应用界面为简体中文。Windows 版未签名，macOS 版使用临时签名，未经 Apple 公证。系统可能提示未知发布者或阻止打开。[下载 SHA-256 校验文件](https://github.com/wqlttt/cyber-hamster/releases/latest/download/SHA256SUMS.txt)
 
 [![赛博仓鼠卡片视图，使用演示数据](docs/collection.webp)](https://wqlttt.github.io/cyber-hamster/)
 
@@ -39,7 +39,7 @@ Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中
 
 关闭主窗口后仍在后台运行。收藏只保存在本机，暂不提供跨设备同步。
 
-当前源码构建的 macOS 版常驻屏幕右上角菜单栏，打开主窗口时也不占用 Dock。使用上方下载的 v0.6.0 时，仍可点 Dock 图标恢复窗口，按 ⌘Q 退出。
+从 v0.6.1 起，macOS 版常驻屏幕右上角菜单栏，打开主窗口时也不占用 Dock。旧版可点 Dock 图标恢复窗口，按 ⌘Q 退出。
 
 ## 批量整理
 
@@ -154,6 +154,15 @@ npm run build
 - `npm run test:ui` 使用 Playwright 在独立浏览器里测试打包后的界面。测试模拟 Tauri 通信，含 5,000 条收藏、启动期间更新、编辑冲突、批量导入、拖放与多选、备份和恢复、AI 任务、密钥状态及剪贴板弹窗。设置 `UI_ENGINE=webkit` 可改用已安装的 WebKit。
 - `npm run build` 在 macOS 生成 `dist/CyberHamster.app` 并验证临时签名，未作 Apple 公证。Windows 生成当前用户安装包 `dist/CyberHamster_*_x64-setup.exe`（x64 构建）和免安装的 `dist/CyberHamster.exe`。如果还生成了 `WebView2Loader.dll`，直接运行时请把它与程序放在同一目录。Windows 默认不签名。参考 [Tauri Windows 安装程序](https://v2.tauri.app/distribute/windows-installer/)。
 - `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 [Desktop checks](.github/workflows/desktop.yml) 在 macOS 和 Windows 上执行检查。Windows 会分别验证安装版与免安装版的主窗口隐藏和再次启动恢复。`main` 的代码变更及手动触发的构建会保留 7 天下载包，macOS 同时提供通用版 DMG 和 ZIP，Windows 包括安装包和免安装版。
+
+### 发布正式版
+
+日常推送只测试和打包。发布时执行 `npm run version:set -- 0.6.2`（将示例版本替换为更高的 `X.Y.Z`），同步更新 npm、Tauri、Cargo 的清单和锁文件。可在 `.github/releases/vX.Y.Z.md` 补充中文更新说明。把这些改动一起提交到 `main`。
+
+- 仅当这次推送提高了版本号，且 macOS 和 Windows 测试、打包全部成功后，才会发布。拉取请求和手动构建不发布。
+- 发布任务检查当前正式版，跳过相同或更低版本。它将四个安装包和 `SHA256SUMS.txt` 上传至草稿，逐项核对文件大小和 SHA-256 后再公开，并附上 GitHub 生成的发布说明。
+- 上传中断时官网仍提供旧版。在原工作流中重跑失败的任务，可以继续上传同一提交的缺失文件。遇到标签冲突或校验失败时请先检查草稿，流程会保留现有文件。
+- 官网和 README 使用 GitHub 最新正式版的固定下载地址。官网通过公开接口显示版本号，接口不可用时仍可下载和查看最新发布说明。
 
 ### 制作 macOS 安装盘
 

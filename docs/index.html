@@ -26,7 +26,8 @@
     <meta name="theme-color" content="#b8e6ff" />
     <link rel="icon" type="image/png" href="mark.png" />
     <link rel="preload" as="image" href="coast.webp" />
-    <link rel="stylesheet" href="style.css?v=0.6.0" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="release.js"></script>
   </head>
   <body>
     <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -60,7 +61,7 @@
         <div class="downloads">
           <a
             class="button primary"
-            href="https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-Windows-x64-Setup.exe"
+            href="https://github.com/wqlttt/cyber-hamster/releases/latest/download/CyberHamster-Windows-x64-Setup.exe"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" fill="currentColor">
               <path d="M1 1h10.3v10.3H1zm11.7 0H23v10.3H12.7zM1 12.7h10.3V23H1zm11.7 0H23V23H12.7z" />
@@ -69,7 +70,7 @@
           </a>
           <a
             class="button"
-            href="https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-macOS-universal.dmg"
+            href="https://github.com/wqlttt/cyber-hamster/releases/latest/download/CyberHamster-macOS-universal.dmg"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" width="25" height="25" fill="currentColor">
               <path
@@ -81,29 +82,29 @@
         </div>
         <div class="more">
           <a
-            href="https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-Windows-x64-Portable.zip"
+            href="https://github.com/wqlttt/cyber-hamster/releases/latest/download/CyberHamster-Windows-x64-Portable.zip"
             ><svg class="line" aria-hidden="true"><use href="#down" /></svg>Windows 免安装版</a
           >
-          <a href="https://github.com/wqlttt/cyber-hamster/releases/tag/v0.6.0"
-            >v0.6.0 发布说明<svg class="line" aria-hidden="true"><use href="#out" /></svg
+          <a href="https://github.com/wqlttt/cyber-hamster/releases/latest"
+            ><span id="release-label">最新发布说明</span><svg class="line" aria-hidden="true"><use href="#out" /></svg
           ></a>
         </div>
       </section>
 
       <section class="preview wrap" aria-label="应用截图">
         <div class="window">
-          <a href="collection.webp?v=0.6.0" class="cards" aria-label="打开卡片视图大图">
+          <a href="collection.webp" class="cards" aria-label="打开卡片视图大图">
             <img
-              src="collection.webp?v=0.6.0"
+              src="collection.webp"
               width="2304"
               height="1408"
               fetchpriority="high"
               alt="赛博仓鼠卡片视图展示旅行收藏、封面和一句话总结，左侧可按收藏集筛选"
             />
           </a>
-          <a href="list.webp?v=0.6.0" class="list" aria-label="打开列表视图大图">
+          <a href="list.webp" class="list" aria-label="打开列表视图大图">
             <img
-              src="list.webp?v=0.6.0"
+              src="list.webp"
               width="2304"
               height="1408"
               loading="lazy"
@@ -203,7 +204,7 @@
             <p>
               macOS 12 及以上版本，打开 DMG，把 CyberHamster 拖入「应用程序」。也可以下载
               <a
-                href="https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/CyberHamster-macOS-universal.zip"
+                href="https://github.com/wqlttt/cyber-hamster/releases/latest/download/CyberHamster-macOS-universal.zip"
                 >ZIP 压缩包</a
               >，解压后拖入「应用程序」。两种格式都支持 Apple 芯片和 Intel 处理器。
             </p>
@@ -213,12 +214,19 @@
             <p>
               Windows 版尚未进行代码签名，macOS 版使用临时签名，未经 Apple
               公证。系统可能提示未知发布者或阻止打开。请从本项目的
-              <a href="https://github.com/wqlttt/cyber-hamster/releases/tag/v0.6.0">GitHub Releases</a>
+              <a href="https://github.com/wqlttt/cyber-hamster/releases/latest">GitHub Releases</a>
               下载，并核对
-              <a href="https://github.com/wqlttt/cyber-hamster/releases/download/v0.6.0/SHA256SUMS.txt"
+              <a href="https://github.com/wqlttt/cyber-hamster/releases/latest/download/SHA256SUMS.txt"
                 >SHA-256 校验值</a
               >。
             </p>
+          </details>
+          <details>
+            <summary>关闭窗口后，怎么重新打开？</summary>
+            <p>
+              关闭窗口后，赛博仓鼠仍在后台运行。单击 macOS 菜单栏或 Windows 系统托盘中的仓鼠图标即可重新打开。要停止后台运行，右键单击图标，选择「完全退出」。
+            </p>
+            <p>如果使用的是旧版 macOS 应用，点 Dock 图标即可恢复窗口，按 <kbd>⌘</kbd> + <kbd>Q</kbd> 退出。</p>
           </details>
           <details>
             <summary>只记得笔记里的一句话，能找回链接吗？</summary>
