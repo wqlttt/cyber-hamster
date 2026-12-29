@@ -2,6 +2,7 @@ pub mod archive;
 #[cfg(test)]
 #[path = "store/tests.rs"]
 mod desktop_tests;
+pub(crate) mod extension;
 pub mod group;
 mod organize;
 use crate::messages::{Failure, SummaryResult};
@@ -228,11 +229,15 @@ fn merge_tags(preferred: &mut Vec<String>, extra: Vec<String>) {
     }
 }
 
+fn metadata(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Metadata> {
+    let raw: String = row.get(index)?;
+    serde_json::from_str(&raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
 fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
-    let raw: String = row.get(1)?;
-    let mut data: Metadata = serde_json::from_str(&raw).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
-    })?;
+    let mut data = metadata(row, 1)?;
     // Older bookmarks predate the optional video field.
     if data.video.is_none()
         && !data.confirmed_page
@@ -336,6 +341,7 @@ impl Library {
                 .map_err(db_error)?;
         }
         group::migrate(&db)?;
+        extension::init(&db)?;
         // Older failures have no trustworthy stage. Don't guess it from translated text.
         if !db
             .column_exists(None, "summaries", "retry_text")

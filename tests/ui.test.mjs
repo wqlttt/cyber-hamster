@@ -90,7 +90,9 @@ async function boot(t, options = {}) {
       const removed = new Map()
       const backups = { enabled: false, files: [] }
       const progress = (payload) => handlers['update-progress']({ event: 'update-progress', payload })
-      window.fixture = { rows, calls, emit, make, folders, removed, backups, progress }
+      const imported = (payload) => handlers['reading-imported']({ event: 'reading-imported', payload })
+      const connections = { chrome: false, edge: false }
+      window.fixture = { rows, calls, emit, make, folders, removed, backups, progress, imported }
       window.__TAURI_INTERNALS__ = {
         transformCallback(fn) {
           return callbacks.push(fn) - 1
@@ -196,6 +198,9 @@ async function boot(t, options = {}) {
               return structuredClone(settings)
             case 'preferences':
               return { online, monitor: true }
+            case 'browser_connection':
+              if (args.browser) connections[args.browser] = args.enabled
+              return { ...connections }
             case 'update_info':
               return updateInfo
             case 'check_update':
@@ -656,6 +661,25 @@ const uiCalls = (p, cmd) =>
   p.evaluate((command) => fixture.calls.filter((c) => c.cmd === command).map((c) => c.args), cmd)
 
 const release = { version: '0.7.0', notes: '改善搜索。\n<img src=x onerror=alert(1)>' }
+test('Chrome and Edge are opt-in independently and imports refresh the library', async (t) => {
+  const p = await boot(t, { count: 0 })
+  await act(p, 'settings')
+  await act(p, 'browsers')
+  const button = (name) => p.getByRole('button', { name, exact: true })
+  await button('连接 Chrome').click()
+  await button('连接 Edge').click()
+  await button('断开 Edge').click()
+  assert.ok(await button('断开 Chrome').isVisible())
+  assert.ok(await button('连接 Edge').isVisible())
+  await p.keyboard.press('Escape')
+  await p.evaluate(() => {
+    fixture.rows.set(1, { ...fixture.make(1), title: '论文记录', note: '阅读时长 5 分钟' })
+    fixture.imported([1])
+  })
+  await p.getByText('论文记录', { exact: true }).first().waitFor()
+  assert.equal((await uiCalls(p, 'browser_connection')).length, 4)
+})
+
 test('updates need explicit consent, display progress and recover after a failed install', async (t) => {
   const p = await boot(t, { release })
   await p.getByText('有新版本').waitFor()
@@ -1098,4 +1122,157 @@ test('trash supports restoration after dismissing the undo toast and deletion ne
   await p.waitForFunction(() => fixture.rows.size === 2)
   await p.waitForSelector('#modal .empty-note')
   assert.equal(await p.locator('article').count(), 2)
+})
+
+test('reading popup sorts by time, imports only visible selections and shows a manual fallback', async (t) => {
+  const page = await browser.newPage({ viewport: { width: 404, height: 600 } })
+  t.after(() => page.close())
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin !== 'https://reading.test') return route.abort()
+    return route.fulfill({ path: join('extension', url.pathname) })
+  })
+  await page.addInitScript(() => {
+    const entries = ['第二篇', '第一篇 <img src=x>'].map((title, i) => ({
+      title, url: 'https://journal.example.org/' + i + '.pdf#page=8', ms: 61000 * (i + 1), visits: 2, lastAt: Date.now(),
+    }))
+    window.sent = []
+    window.chrome ??= {}
+    window.chrome.runtime = {
+      sendMessage: async () => ({ entries, started: true, paused: true, idleSeconds: 120 }),
+      sendNativeMessage: async (name, data) => {
+        window.sent.push({ name, data })
+        if (window.sent.length > 1) throw new Error('desktop unavailable')
+        return { added: 1 }
+      },
+    }
+  })
+  await page.goto('https://reading.test/popup.html')
+  const rows = page.locator('.entry')
+  await rows.first().waitFor()
+  assert.equal(await rows.first().locator('strong').textContent(), '第一篇 <img src=x>')
+  assert.equal(await rows.locator('img').count(), 0)
+  assert.equal(await page.locator('.pick:checked').count(), 0)
+  assert.equal(await rows.first().locator('a').getAttribute('href'), 'https://journal.example.org/1.pdf#page=8')
+  await page.locator('#all').check()
+  await page.locator('#search').fill('第二篇')
+  await page.locator('#import').click()
+  await page.getByText('已导入 1 条。').waitFor()
+  const [request] = await page.evaluate(() => window.sent)
+  assert.equal(request.name, 'app.cyberhamster.reading')
+  assert.equal(request.data.items.length, 1)
+  assert.equal(request.data.items[0].title, '第二篇')
+  await page.locator('.pick').check()
+  await page.locator('#import').click()
+  await page.getByRole('button', { name: '复制导入文本' }).waitFor()
+  assert.ok(await page.locator('.pick').isChecked())
+})
+
+test('floating hamster recovers from page rewrites without overriding a deliberate hide', async (t) => {
+  const page = await browser.newPage({ viewport: { width: 920, height: 680 } })
+  t.after(() => page.close())
+  await page.setContent('<!doctype html><html><body><main>Paper</main></body></html>')
+  await page.evaluate(() => {
+    const id = 'reading-test'
+    window.chrome ??= {}
+    window.chrome.runtime = {
+      id,
+      getURL: () => 'about:blank',
+      onMessage: { addListener: (listener) => {
+        window.toggle = (floating) => listener({ type: 'floating-toggle', floating }, { id })
+      } },
+      sendMessage: async () => ({ floating: true, position: { right: false, ratio: 0.45 } }),
+    }
+  })
+  await page.addScriptTag({ path: 'extension/floating.js' })
+  const ball = page.locator('#cyber-hamster-reading')
+  await ball.waitFor()
+  const initial = await ball.boundingBox()
+  assert.equal(initial.x, 12)
+  await ball.evaluate((node) => node.remove())
+  await ball.waitFor({ timeout: 3000 })
+  await ball.evaluate((node) => { node.style.cssText = 'display:none!important' })
+  await ball.waitFor({ timeout: 3000 })
+  await page.evaluate(() => {
+    const html = document.documentElement
+    window.launcher = document.querySelector('#cyber-hamster-reading')
+    html.replaceWith(html.cloneNode(true))
+  })
+  await page.waitForFunction(() => window.launcher.isConnected, null, { timeout: 3000 })
+  assert.equal(await ball.count(), 1)
+  assert.deepEqual(await ball.boundingBox(), initial)
+  await page.evaluate(() => {
+    document.querySelector('#cyber-hamster-reading').remove()
+    queueMicrotask(() => window.toggle(false))
+  })
+  await page.waitForTimeout(350)
+  assert.equal(await ball.count(), 0)
+  await page.evaluate(() => window.toggle(true))
+  await ball.waitFor({ timeout: 3000 })
+  assert.deepEqual(await ball.boundingBox(), initial)
+})
+
+test('a paused reader can save, undo and resolve a desktop revision conflict without losing a draft', async (t) => {
+  const p = await browser.newPage({ viewport: { width: 404, height: 600 } })
+  t.after(() => p.close())
+  await p.route('**/*', route => {
+    const url = new URL(route.request().url())
+    if (url.origin !== 'https://reader.test') return route.abort()
+    return route.fulfill({ path: join('extension', url.pathname) })
+  })
+  await p.addInitScript(() => {
+    const tab = { id: 7, active: true, url: 'https://journal.example.org/1', title: '合成论文' }
+    window.chrome ??= {}
+    chrome.tabs = { query: async () => [tab] }
+    window.saved = null
+    window.messages = []
+    chrome.runtime = {
+      sendMessage: async () => ({ entries: [], started: false, paused: true, idleSeconds: 120 }),
+      sendNativeMessage: async (_, msg) => {
+        window.messages.push(msg.type)
+        if (msg.type === 'save') {
+          saved = { url: msg.url, title: msg.title, note: '', tags: [], revision: '1' }
+          return { bookmark: structuredClone(saved), created: true, token: 'once' }
+        }
+        if (msg.type === 'undo') {
+          if (msg.token !== 'once') throw Error('wrong token')
+          saved = null
+        }
+        if (msg.type === 'edit') {
+          if (msg.revision !== saved.revision) return { conflict: true, error: '收藏已变更' }
+          saved = { ...saved, note: msg.note, tags: msg.tags, revision: '3' }
+        }
+        return { bookmark: structuredClone(saved) }
+      },
+    }
+  })
+  await p.goto('https://reader.test/popup.html')
+  await p.locator('#start').waitFor()
+  await p.locator('#bookmark-save').click()
+  await p.locator('#bookmark-undo').click()
+  await p.locator('#bookmark-save').click()
+  await p.locator('#bookmark-edit').click()
+  await p.fill('#bookmark-note', '浏览器草稿')
+  await p.fill('#bookmark-tags', '机器学习，待精读，机器学习')
+  await p.evaluate(() => {
+    saved.note = '桌面端的笔记 <img src=x>'
+    saved.revision = '2'
+  })
+  await p.locator('#bookmark-submit').click()
+  await p.locator('#bookmark-status.error').waitFor()
+  await p.locator('#bookmark-reload').click()
+  await p.locator('#bookmark-compare').waitFor()
+  assert.equal(await p.locator('#bookmark-note').inputValue(), '浏览器草稿')
+  assert.equal(await p.locator('#bookmark-remote img').count(), 0)
+  assert.match(await p.locator('#bookmark-remote').textContent(), /桌面端的笔记/)
+  await p.locator('#bookmark-keep').click()
+  await p.locator('#bookmark-submit').click()
+  await p.locator('#bookmark-edit').waitFor()
+  const { saved, messages } = await p.evaluate(() => ({ saved: window.saved, messages: window.messages }))
+  assert.deepEqual(saved.tags, ['机器学习', '待精读'])
+  assert.equal(saved.note, '浏览器草稿')
+  assert.equal(saved.revision, '3')
+  assert.equal(messages.filter(kind => kind === 'save').length, 2)
+  assert.ok(await p.locator('#bookmark-undo').isHidden())
+  assert.ok(await p.locator('#start').isVisible())
 })

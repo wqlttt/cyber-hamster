@@ -541,6 +541,7 @@ version = "0.6.2"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "dirs",
  "hamster-extract",
  "image",
  "objc2",
@@ -559,6 +560,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "windows-registry",
  "windows-sys 0.61.2",
 ]
 

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>赛博仓鼠 · 阅读记录</title>
+    <link rel="stylesheet" href="popup.css">
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body hidden>
+    <header>
+      <img src="icons/128.png" alt="赛博仓鼠" width="40" height="40">
+      <div class="heading">
+        <h1>阅读记录</h1>
+        <span id="status">正在加载…</span>
+      </div>
+      <button id="toggle" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path id="toggle-icon"></path></svg>
+        <span></span>
+      </button>
+      <button id="settings" class="icon" aria-label="记录设置" title="记录设置" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M10 3h4l.6 2.4 2.1 1.2 2.4-.7 2 3.5-1.8 1.7v2l1.8 1.7-2 3.5-2.4-.7-2.1 1.2L14 21h-4l-.6-2.2-2.1-1.2-2.4.7-2-3.5 1.8-1.7v-2L2.9 9.4l2-3.5 2.4.7 2.1-1.2z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+      </button>
+      <button id="back" hidden>返回记录</button>
+      <button id="collapse" class="icon" aria-label="收起阅读记录" title="收起阅读记录 (Esc)" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
+      </button>
+    </header>
+
+    <section id="bookmark" aria-label="网页收藏" hidden>
+      <div class="bookmark-row">
+        <div class="bookmark-info">
+          <strong id="bookmark-title" dir="auto"></strong>
+          <div class="bookmark-meta">
+            <span id="bookmark-site" dir="ltr"></span>
+            <span id="bookmark-state" hidden>已收藏</span>
+            <button id="bookmark-undo" hidden>撤销</button>
+          </div>
+        </div>
+        <button id="bookmark-save" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4V4Z"/></svg>
+          <span>收藏当前页</span>
+        </button>
+        <button id="bookmark-edit" hidden>编辑收藏</button>
+      </div>
+      <div id="bookmark-status" role="status" hidden></div>
+      <form id="bookmark-form" autocomplete="off" hidden>
+        <label for="bookmark-tags">标签 <small>用逗号分隔，最多 24 个</small></label>
+        <input id="bookmark-tags" placeholder="论文，稍后阅读" dir="auto">
+        <label for="bookmark-note">笔记 <small id="bookmark-count"></small></label>
+        <textarea id="bookmark-note" rows="4" dir="auto" placeholder="记下想法或摘录…"></textarea>
+        <div id="bookmark-compare" hidden>
+          <strong>桌面端的最新内容</strong>
+          <div id="bookmark-remote" dir="auto"></div>
+          <button type="button" id="bookmark-use-remote">改用桌面版本</button>
+          <button type="button" id="bookmark-keep">继续编辑草稿</button>
+        </div>
+        <div class="bookmark-actions">
+          <button type="button" id="bookmark-reload">重新读取</button>
+          <button type="button" id="bookmark-cancel">返回</button>
+          <button type="submit" class="primary" id="bookmark-submit">保存修改</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="welcome" hidden>
+      <img src="icons/coast.webp" width="404" height="144" alt="">
+      <div>
+        <h2>找回读过的网页和论文</h2>
+        <p>只为前台网页和在线 PDF 计时。<span id="threshold"></span>，切换到其他应用或锁屏时也会暂停。</p>
+        <p>标题、网址和阅读记录仅保存在本机。跳过无痕窗口，只有你选中的页面才会导入仓鼠。</p>
+        <button id="start" class="primary">开始记录</button>
+      </div>
+    </section>
+
+    <main hidden>
+      <div class="tools">
+        <label class="search">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+          <input id="search" type="search" placeholder="搜索标题或网址" aria-label="搜索标题或网址">
+        </label>
+        <select id="sort" aria-label="排序方式">
+          <option value="duration">阅读最久</option>
+          <option value="recent">最近阅读</option>
+        </select>
+      </div>
+      <ul id="entries" aria-label="阅读记录"></ul>
+      <section id="empty" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5Q17 3 12 6v14"/></svg>
+        <h2></h2>
+        <p></p>
+      </section>
+      <footer hidden>
+        <label><input type="checkbox" id="all"><span></span></label>
+        <button id="import" class="primary" disabled>导入仓鼠</button>
+      </footer>
+    </main>
+
+    <section id="preferences" hidden>
+      <div class="setting">
+        <label for="idle">无操作时暂停计时</label>
+        <select id="idle">
+          <option value="60">1 分钟后</option>
+          <option value="120">2 分钟后</option>
+          <option value="300">5 分钟后</option>
+        </select>
+      </div>
+      <p>切换应用、锁屏或进入无痕窗口时自动暂停。跳过本地文件、常见内网地址和部分含敏感参数的网址。</p>
+      <div id="floating-setting" hidden>
+        <label class="setting" for="floating">
+          网页悬浮球
+          <input id="floating" type="checkbox" role="switch">
+        </label>
+        <p>关闭后可从浏览器工具栏重新开启。</p>
+        <label class="setting" for="hover-save">
+          链接悬停收藏
+          <input id="hover-save" type="checkbox" role="switch">
+        </label>
+        <p>鼠标停在链接上时显示收藏按钮。点击后才会收藏。</p>
+      </div>
+      <h2>导入赛博仓鼠</h2>
+      <p>请先在桌面端的「设置 → 浏览器插件」中点击「连接」。打开面板时会在本机查询当前页的收藏状态。编辑标签和笔记后点击「保存修改」，或勾选阅读记录批量导入。</p>
+      <h2>本机记录</h2>
+      <p>在当前浏览器中保留最近 90 天的记录，最多 500 个网址。清空后无法恢复，已导入仓鼠的收藏会保留。</p>
+      <button id="clear" class="danger">清空阅读记录</button>
+      <div id="confirm" hidden>
+        <strong>确定清空全部记录？</strong>
+        <button id="cancel">取消</button>
+        <button id="confirm-clear" class="danger">确认清空</button>
+      </div>
+    </section>
+
+    <div id="notice" hidden>
+      <span role="status"></span>
+      <button id="copy" hidden>复制导入文本</button>
+    </div>
+    <template id="record">
+      <li class="entry">
+        <input type="checkbox" class="pick">
+        <a class="open" target="_blank" rel="noopener noreferrer">
+          <strong dir="auto"></strong>
+          <span class="meta"><span class="domain"></span><time></time></span>
+        </a>
+        <div class="duration">
+          <span></span>
+          <progress aria-hidden="true"></progress>
+        </div>
+        <button class="remove icon">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M3 6h18m-15 0 1 15h10l1-15m-9 0V3h6v3m-5 4v7m4-7v7"/>
+          </svg>
+        </button>
+      </li>
+    </template>
+  </body>
+</html>

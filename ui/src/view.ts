@@ -501,6 +501,8 @@ export function settings(prefs: Preferences, profile?: Profile) {
    <button class="secondary" data-action="configure-ai">管理服务${icon('ChevronRight', 14)}</button></div>
    <div class="option"><div><strong>收藏数据</strong><p>导入链接、检查重复或失效、管理回收站和本地备份。</p></div>
     <button class="secondary" data-action="lib-tools">数据管理${icon('ChevronRight', 14)}</button></div>
+   <div class="option"><div><strong>浏览器插件</strong><p>从 Chrome 或 Edge 快速收藏、同步标签和笔记，导入阅读记录。</p></div>
+    <button class="secondary" data-action="browsers">管理连接${icon('ChevronRight', 14)}</button></div>
    <div id="update-settings">
      <div class="option"><div><strong>软件更新</strong><p id="update-status" role="status"></p></div>
        <button class="secondary" data-action="update-check">检查更新</button></div>

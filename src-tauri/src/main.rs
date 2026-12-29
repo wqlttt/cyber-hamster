@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod browser;
 mod clipboard;
 mod desktop;
 mod messages;
@@ -313,6 +314,9 @@ fn show_main(app: &AppHandle) {
 }
 
 fn main() {
+    if browser::native_host() {
+        return;
+    }
     #[cfg(windows)]
     if windows::activate_existing() {
         return;
@@ -345,6 +349,7 @@ fn main() {
             let prefs = db.preferences()?;
             app.manage(db);
             app.manage(profiles::Profiles::open(&dir.join("profiles.sqlite3"))?);
+            browser::Bridge::start(app, dir.clone());
             desktop::start(app.handle().clone(), dir.join("backups"));
             clipboard::start(app.handle().clone(), prefs.monitor);
             // Both webviews invoke commands on load. Register their state first,
@@ -373,6 +378,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            browser::browser_connection,
             updates::update_info,
             updates::check_update,
             updates::install_update,

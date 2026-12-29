@@ -129,6 +129,29 @@ fn clean_draft(draft: &mut LinkDraft) -> Result<Metadata> {
     Ok(data)
 }
 
+/// Share the offline insert and duplicate policy with the browser's single-page save.
+pub(super) fn insert_draft(
+    tx: &Connection,
+    mut draft: LinkDraft,
+    folder: Option<i64>,
+) -> Result<(String, bool)> {
+    let data = clean_draft(&mut draft)?;
+    let added = tx
+        .execute(
+            "INSERT INTO links(url,meta,status,note,edited,collection_id)
+             VALUES(?,?,'local',?,?,?) ON CONFLICT(url) DO NOTHING",
+            params![
+                data.url,
+                json(&data)?,
+                draft.note,
+                i32::from(!draft.title.is_empty()),
+                folder
+            ],
+        )
+        .map_err(db_error)?;
+    Ok((data.url, added > 0))
+}
+
 fn validate_size(n: usize) -> Result<()> {
     if n == 0 || n > 2000 {
         return Err("每次请处理 1 到 2000 个链接".into());
@@ -326,23 +349,10 @@ impl Library {
         let tx = db.db.transaction().map_err(db_error)?;
         check_collection(&tx, folder)?;
         let mut created = Vec::new();
-        for mut draft in drafts {
-            let data = clean_draft(&mut draft)?;
-            let added = tx
-                .execute(
-                    "INSERT INTO links(url,meta,status,note,edited,collection_id)
-                 VALUES(?,?,'local',?,?,?) ON CONFLICT(url) DO NOTHING",
-                    params![
-                        data.url,
-                        json(&data)?,
-                        draft.note,
-                        i32::from(!draft.title.is_empty()),
-                        folder
-                    ],
-                )
-                .map_err(db_error)?;
-            if added > 0 {
-                created.push((tx.last_insert_rowid(), data.url));
+        for draft in drafts {
+            let (url, added) = insert_draft(&tx, draft, folder)?;
+            if added {
+                created.push((tx.last_insert_rowid(), url));
             }
         }
         tx.commit().map_err(db_error)?;

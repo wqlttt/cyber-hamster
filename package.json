@@ -10,7 +10,8 @@
     "dmg": "node scripts/dmg/build.mjs",
     "dev:ui": "vite ui --port 1420 --strictPort",
     "build:ui": "tsc --noEmit && vite build ui",
-    "test": "cargo test --workspace --locked && node --experimental-strip-types --test tests/library.test.mjs tests/version.test.mjs tests/release.test.mjs",
+    "build:extension": "node scripts/package-extension.mjs",
+    "test": "cargo test --workspace --locked && node --experimental-strip-types --test tests/library.test.mjs tests/version.test.mjs tests/release.test.mjs tests/reading-clock.test.mjs tests/reading-import.test.mjs tests/bookmarks.test.mjs tests/hover.test.mjs",
     "test:ui": "npm run build:ui && node --test --test-concurrency=1 tests/ui.test.mjs tests/site.test.mjs",
     "icons": "node scripts/icons.mjs"
   },
