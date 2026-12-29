@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CyberHamster",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "identifier": "app.cyberhamster.desktop",
   "build": {
     "beforeDevCommand": "npm run dev:ui",
@@ -51,6 +51,14 @@
     ],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/wqlttt/cyber-hamster/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMxMjBBMkE5RUQxODczM0EKUldRNmN4anRxYUlnTVdlNEFsS2FCaytqZWlOSVpkaS9LdGZwSThhd016aGRCRjliZGtuTmhRcS8K",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
     }
   },
   "bundle": {

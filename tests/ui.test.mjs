@@ -14,6 +14,7 @@ after(async () => browser?.close())
 // IPC boundary is mocked. No access to a real clipboard, database or AI service.
 async function boot(t, options = {}) {
   const page = await browser.newPage({ viewport: { width: 1152, height: 770 } })
+  if (options.clock) await page.clock.install()
   const errors = []
   page.on('pageerror', (error) => errors.push(String(error)))
   t.after(async () => {
@@ -38,6 +39,10 @@ async function boot(t, options = {}) {
       startupChange = false,
       summaryError = null,
       canRetryText = false,
+      online = true,
+      updateInfo = { version: '0.6.2', supported: true, reason: null },
+      release = null,
+      deferUpdate = false,
     }) => {
       Object.defineProperty(navigator, 'platform', { value: platform })
       const profile = {
@@ -84,7 +89,8 @@ async function boot(t, options = {}) {
       const emit = (id) => handlers['library-changed']({ event: 'library-changed', payload: id })
       const removed = new Map()
       const backups = { enabled: false, files: [] }
-      window.fixture = { rows, calls, emit, make, folders, removed, backups }
+      const progress = (payload) => handlers['update-progress']({ event: 'update-progress', payload })
+      window.fixture = { rows, calls, emit, make, folders, removed, backups, progress }
       window.__TAURI_INTERNALS__ = {
         transformCallback(fn) {
           return callbacks.push(fn) - 1
@@ -189,7 +195,15 @@ async function boot(t, options = {}) {
               settings.active = null
               return structuredClone(settings)
             case 'preferences':
-              return { online: true, monitor: true }
+              return { online, monitor: true }
+            case 'update_info':
+              return updateInfo
+            case 'check_update':
+              if (fixture.onCheck) return fixture.onCheck()
+              if (deferUpdate) return new Promise((resolve) => (fixture.finishCheck = resolve))
+              return release
+            case 'install_update':
+              return new Promise((resolve, reject) => Object.assign(fixture, { finishInstall: resolve, failInstall: reject }))
             case 'ai_settings':
               return settings
             case 'ai_test':
@@ -640,6 +654,119 @@ const act = (p, name) =>
     .click()
 const uiCalls = (p, cmd) =>
   p.evaluate((command) => fixture.calls.filter((c) => c.cmd === command).map((c) => c.args), cmd)
+
+const release = { version: '0.7.0', notes: '改善搜索。\n<img src=x onerror=alert(1)>' }
+test('updates need explicit consent, display progress and recover after a failed install', async (t) => {
+  const p = await boot(t, { release })
+  await p.getByText('有新版本').waitFor()
+  assert.equal(await p.locator('dialog[open]').count(), 0)
+  assert.equal((await uiCalls(p, 'check_update')).length, 1)
+  await act(p, 'settings')
+  assert.match(await p.textContent('#update-status'), /当前版本 v0.6.2.*v0.7.0/)
+  await p.getByRole('button', { name: '查看更新' }).click()
+  assert.equal(await p.textContent('.update-notes'), release.notes)
+  assert.equal(await p.locator('.update-notes img').count(), 0)
+  assert.equal(await p.evaluate(() => document.activeElement.textContent), '稍后')
+  await p.keyboard.press('Enter')
+  assert.deepEqual(await uiCalls(p, 'install_update'), [])
+  await act(p, 'settings')
+  await act(p, 'update-check')
+  await p.getByRole('button', { name: '更新并重启' }).dblclick()
+  assert.deepEqual(await uiCalls(p, 'install_update'), [{ version: release.version }])
+  await p.keyboard.press('Escape')
+  await p.mouse.click(2, 2)
+  await p.evaluate(() => fixture.progress({ downloaded: 1024, total: null, installing: false }))
+  assert.match(await p.innerText('#update-progress'), /1 KB/)
+  await p.evaluate(() => fixture.progress({ downloaded: 1024, total: 4096, installing: false }))
+  assert.match(await p.innerText('#update-progress'), /25%/)
+  await p.evaluate(() => fixture.progress({ downloaded: 4096, total: 4096, installing: true }))
+  assert.match(await p.innerText('#update-progress'), /校验并安装/)
+  await p.evaluate(() => fixture.failInstall('下载失败 <b>重试</b>'))
+  assert.equal(await p.getByRole('alert').innerText(), '下载失败 <b>重试</b>')
+  await p.getByRole('button', { name: '返回设置' }).click()
+  await p.getByRole('button', { name: '检查更新' }).click()
+  await p.getByRole('button', { name: '查看更新' }).click()
+  assert.equal((await uiCalls(p, 'install_update')).length, 1)
+  await act(p, 'update-install')
+  await p.evaluate(() => fixture.finishInstall())
+  await p.getByText('安装完成，正在重启…').waitFor()
+})
+
+test('disabling automatic checks persists and drops a stale reply after a manual check', async (t) => {
+  const p = await boot(t, { deferUpdate: true })
+  await p.waitForFunction(() => !!fixture.finishCheck)
+  await act(p, 'settings')
+  const auto = p.getByRole('switch', { name: '自动检查更新' })
+  assert.equal(await auto.getAttribute('aria-checked'), 'true')
+  await auto.click()
+  await p.evaluate(() => (fixture.onCheck = () => null))
+  await p.getByRole('button', { name: '检查更新' }).click()
+  await p.getByText(/已是最新版本/).waitFor()
+  await p.evaluate((r) => fixture.finishCheck(r), release)
+  assert.equal(await p.textContent('#update-indicator'), '')
+  await p.reload()
+  await act(p, 'settings')
+  assert.equal(await auto.getAttribute('aria-checked'), 'false')
+  assert.deepEqual(await uiCalls(p, 'check_update'), [])
+})
+
+test('online preference pauses daily update checks without blocking manual retry', async (t) => {
+  const p = await boot(t, { clock: true, online: false })
+  await act(p, 'settings')
+  assert.match(await p.textContent('#update-hint'), /自动检查暂停/)
+  assert.deepEqual(await uiCalls(p, 'check_update'), [])
+  await p.evaluate(() => (fixture.onCheck = () => Promise.reject('网络不可用')))
+  await act(p, 'update-check')
+  await p.getByText(/网络不可用/).waitFor()
+  await p.evaluate(() => (fixture.onCheck = () => null))
+  await act(p, 'update-check')
+  await p.getByText(/已是最新版本/).waitFor()
+  await p.getByRole('switch', { name: '联网解析' }).click()
+  await p.waitForFunction(() => fixture.calls.filter((c) => c.cmd === 'check_update').length === 3)
+  await p.clock.fastForward('24:00:00')
+  assert.equal((await uiCalls(p, 'check_update')).length, 4)
+  await p.getByRole('switch', { name: '联网解析' }).click()
+  await p.clock.fastForward('24:00:00')
+  assert.equal((await uiCalls(p, 'check_update')).length, 4)
+})
+
+test('a check can outlive settings without replacing an editor or starting an install', async (t) => {
+  const p = await boot(t, { online: false, deferUpdate: true })
+  await act(p, 'settings')
+  await act(p, 'update-check')
+  await p.keyboard.press('Escape')
+  await act(p, 'settings')
+  assert.ok(await p.getByRole('button', { name: '检查更新' }).isDisabled())
+  await p.keyboard.press('Escape')
+  await p.keyboard.press('Control+n')
+  await p.fill('#url', 'https://example.org/draft')
+  await p.evaluate((r) => fixture.finishCheck(r), release)
+  assert.equal(await p.inputValue('#url'), 'https://example.org/draft')
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'url')
+  assert.deepEqual(await uiCalls(p, 'install_update'), [])
+})
+
+test('an unsubmitted welcome link prevents an update restart', async (t) => {
+  const p = await boot(t, { count: 0, release })
+  await p.fill('#url', 'https://example.org/draft')
+  await act(p, 'settings')
+  await act(p, 'update-check')
+  await act(p, 'update-install')
+  await p.getByText(/还有未收藏的链接/).waitFor()
+  assert.deepEqual(await uiCalls(p, 'install_update'), [])
+  await p.keyboard.press('Escape')
+  assert.equal(await p.inputValue('#url'), 'https://example.org/draft')
+})
+
+test('unsupported builds explain why updates are unavailable without going online', async (t) => {
+  const updateInfo = { version: '0.6.2', supported: false, reason: '免安装版请手动更新。' }
+  const p = await boot(t, { updateInfo })
+  await act(p, 'settings')
+  assert.match(await p.textContent('#update-status'), /v0\.6\.2.*免安装版请手动更新/)
+  assert.ok(await p.getByRole('button', { name: '检查更新' }).isDisabled())
+  assert.deepEqual(await uiCalls(p, 'check_update'), [])
+})
+
 const folders = [
   { id: 1, name: '项目', parent: null },
   { id: 2, name: '资料', parent: 1 },

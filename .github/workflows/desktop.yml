@@ -49,6 +49,12 @@ jobs:
           done
           mkdir -p release
           ditto -c -k --keepParent dist/CyberHamster.app release/CyberHamster-macOS-universal.zip
+          archive=release/CyberHamster-macOS-universal.app.tar.gz
+          COPYFILE_DISABLE=1 tar -czf "$archive" -C dist CyberHamster.app
+          unpacked=$(mktemp -d)
+          tar -xzf "$archive" -C "$unpacked"
+          codesign --verify --deep --strict "$unpacked/CyberHamster.app"
+          diff -qr dist/CyberHamster.app "$unpacked/CyberHamster.app"
       - uses: actions/setup-python@v6
         if: runner.os == 'macOS'
         with:
@@ -123,11 +129,27 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - run: npm ci --ignore-scripts
       - uses: actions/download-artifact@v8
         with:
           pattern: desktop-*
           merge-multiple: true
           path: release
+      - name: Sign the two in-app updates
+        env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Missing updater signing key}"
+          : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Missing updater signing password}"
+          for file in release/CyberHamster-macOS-universal.app.tar.gz release/CyberHamster-Windows-x64-Setup.exe; do
+            node_modules/.bin/tauri signer sign --app-version "${RELEASE_TAG#v}" "$file" > /dev/null 2>&1 || {
+              echo "::error::Updater signing failed for $file"
+              exit 1
+            }
+            test -s "$file.sig"
+          done
       - name: Verify packages and publish a complete release
         env:
           BEFORE_SHA: ${{ github.event.before }}

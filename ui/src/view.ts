@@ -163,7 +163,7 @@ export function shell() {
     <nav id="nav" aria-label="收藏导航"></nav>
     <footer><div class="monitor">${icon('ClipboardCheck')}剪贴板提醒<span id="switch"></span></div>
       <button class="nav-row" data-action="configure-ai">${icon('Server')}AI 配置<small id="ai-indicator" class="ellipsis"></small></button>
-      <button class="nav-row" data-action="settings">${icon('Settings')}设置</button>
+      <button class="nav-row" data-action="settings">${icon('Settings')}设置<small id="update-indicator"></small></button>
     </footer>
   </aside>
   <main>
@@ -492,7 +492,7 @@ export function confirmRemove(item: Entry) {
     <button class="primary destructive" data-action="remove">删除收藏</button></div></section>`
 }
 export function settings(prefs: Preferences, profile?: Profile) {
-  return `<section><div class="dialog-title"><h2>设置</h2>${close()}</div>
+  return `<section class="settings"><div class="dialog-title"><h2>设置</h2>${close()}</div>
    <div class="option"><div><strong>剪贴板提醒</strong><p>应用运行时检测新复制的网址。只有点击「收藏」才会保存，忽略后不会记录。</p></div>
      ${switcher('monitor', prefs.monitor, '剪贴板提醒')}</div>
    <div class="option"><div><strong>联网解析</strong><p>收藏后访问原网页和预览图，提取标题、描述与标签。关闭后只在本机按网址分类。</p></div>
@@ -501,6 +501,12 @@ export function settings(prefs: Preferences, profile?: Profile) {
    <button class="secondary" data-action="configure-ai">管理服务${icon('ChevronRight', 14)}</button></div>
    <div class="option"><div><strong>收藏数据</strong><p>导入链接、检查重复或失效、管理回收站和本地备份。</p></div>
     <button class="secondary" data-action="lib-tools">数据管理${icon('ChevronRight', 14)}</button></div>
+   <div id="update-settings">
+     <div class="option"><div><strong>软件更新</strong><p id="update-status" role="status"></p></div>
+       <button class="secondary" data-action="update-check">检查更新</button></div>
+     <div class="option update-auto"><div><strong>自动检查更新</strong><p id="update-hint"></p></div>
+       <button class="switch" role="switch" aria-label="自动检查更新" data-action="update-auto"><span></span></button></div>
+   </div>
    <p class="privacy">${icon('LockKeyhole', 16)}收藏保存在本机。根据读取设置，AI 服务会收到正文、网址、网站简介或视频文案。</p>
    <p class="footnote">关闭窗口后仍在后台运行。单击${windows ? '系统托盘' : '菜单栏'}中的仓鼠可重新打开，右键选择「完全退出」。</p>
    </section>`

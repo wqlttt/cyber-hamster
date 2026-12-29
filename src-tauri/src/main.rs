@@ -8,6 +8,7 @@ mod profiles;
 mod store;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
+mod updates;
 #[cfg(windows)]
 mod windows;
 
@@ -317,6 +318,8 @@ fn main() {
         return;
     }
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Pending::default())
         .setup(|app| {
             #[cfg(windows)]
             let dir = app.path().app_local_data_dir()?;
@@ -370,6 +373,9 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            updates::update_info,
+            updates::check_update,
+            updates::install_update,
             library,
             changes,
             ai::ai_settings,

@@ -17,6 +17,14 @@
 
 Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中文和英文，应用界面为简体中文。Windows 版未签名，macOS 版使用临时签名，未经 Apple 公证。系统可能提示未知发布者或阻止打开。[下载 SHA-256 校验文件](https://github.com/wqlttt/cyber-hamster/releases/latest/download/SHA256SUMS.txt)
 
+### 如何更新
+
+**从 v0.6.1 或更早版本升级，只需手动覆盖安装一次。** 先右键单击菜单栏或托盘里的仓鼠，选择「完全退出」。macOS 打开新版 DMG，把 CyberHamster 拖入「应用程序」并选择「替换」。Windows 安装版直接运行新版安装包。无需先卸载，收藏库保存在应用目录之外。
+
+从 v0.6.2 起，macOS 应用和 Windows 安装版默认在启动时及之后每 24 小时检查一次更新。侧栏提示「有新版本」时，打开「设置 → 查看更新」阅读说明。选择「稍后」不会下载安装包。点击「更新并重启」才会下载，签名和版本通过校验后安装并重启。Windows 免安装版仍需完全退出后解压新版 ZIP 替换。
+
+自动检查仅从 GitHub 获取版本清单，不发送收藏、笔记或剪贴板内容。在「设置」里可以关闭「自动检查更新」。关闭「联网解析」也会暂停自动检查，仍可点击「检查更新」手动联网检查。
+
 [![赛博仓鼠卡片视图，使用演示数据](docs/collection.webp)](https://wqlttt.github.io/cyber-hamster/)
 
 ## 开始使用
@@ -157,10 +165,11 @@ npm run build
 
 ### 发布正式版
 
-日常推送只测试和打包。发布时执行 `npm run version:set -- 0.6.2`（将示例版本替换为更高的 `X.Y.Z`），同步更新 npm、Tauri、Cargo 的清单和锁文件。可在 `.github/releases/vX.Y.Z.md` 补充中文更新说明。把这些改动一起提交到 `main`。
+日常推送只测试和打包。发布时执行 `npm run version:set -- 0.6.3`（将示例版本替换为更高的 `X.Y.Z`），同步更新 npm、Tauri、Cargo 的清单和锁文件。可在 `.github/releases/vX.Y.Z.md` 补充中文更新说明，正文首段会显示在应用内。把这些改动一起提交到 `main`。
 
 - 仅当这次推送提高了版本号，且 macOS 和 Windows 测试、打包全部成功后，才会发布。拉取请求和手动构建不发布。
-- 发布任务检查当前正式版，跳过相同或更低版本。它将四个安装包和 `SHA256SUMS.txt` 上传至草稿，逐项核对文件大小和 SHA-256 后再公开，并附上 GitHub 生成的发布说明。
+- 发布任务使用仓库的 Actions Secrets `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 为 macOS 通用更新包和 Windows 安装包签名。签名包含应用版本号，公钥在 `src-tauri/tauri.conf.json`。请单独备份私钥和密码。已安装的客户端依赖原公钥，请勿直接更换密钥。
+- 发布任务跳过相同或更低版本。签名验证通过后，将四个手动下载包、macOS 的 `.app.tar.gz`、更新清单 `latest.json` 和 `SHA256SUMS.txt` 上传至草稿，逐项核对文件大小和 SHA-256 后再公开，并附上 GitHub 生成的发布说明。
 - 上传中断时官网仍提供旧版。在原工作流中重跑失败的任务，可以继续上传同一提交的缺失文件。遇到标签冲突或校验失败时请先检查草稿，流程会保留现有文件。
 - 官网和 README 使用 GitHub 最新正式版的固定下载地址。发布成功后，[Website](.github/workflows/pages.yml) 读取最新正式版，将版本号写进静态页面并部署。访客无需在浏览器里请求 GitHub API。
 

@@ -7,6 +7,7 @@ import * as v from './view'
 import './style.css'
 import { AIConfig } from './ai'
 import { Workspace } from './workspace'
+import { Updates, type UpdateProgress } from './updates'
 import { parseLinks } from './batch'
 
 document.documentElement.classList.toggle('windows', navigator.platform.startsWith('Win'))
@@ -68,6 +69,7 @@ let toastTimer = 0,
 let modal: HTMLDialogElement, search: HTMLInputElement, order: HTMLSelectElement
 let ai: AIConfig
 let workspace: Workspace
+let appUpdates: Updates
 let setRows: ReturnType<typeof resultsView>
 let navItems: Bookmark[] | undefined, navFilter: Filter | undefined
 const covers = new Map<string, string>()
@@ -232,6 +234,7 @@ async function drainChanges() {
   }
 }
 function openModal(body: string, selected?: number) {
+  if (appUpdates?.installing) return
   const active =
     modal.open && selected !== undefined && selected === detailId
       ? document.activeElement?.closest<HTMLElement>('[data-action]')?.dataset.action
@@ -251,6 +254,10 @@ function openModal(body: string, selected?: number) {
   }
   loadImages(modal)
   modal.scrollTop = scroll
+}
+function openSettings() {
+  openModal(v.settings(prefs, ai.current))
+  appUpdates.paint()
 }
 function navigate(next: Filter = home) {
   if (workspace.selecting) workspace.endSelection()
@@ -370,6 +377,7 @@ function togglePreference(key: keyof Preferences) {
       const value = { ...prefs, [key]: !prefs[key] }
       await invoke('configure', { value })
       prefs = value
+      if (key === 'online') appUpdates.preferencesChanged()
       if (!prefs.online) workspace.jobs.stop()
       document.querySelectorAll(`[data-action="toggle"][data-key="${key}"]`).forEach((control) => {
         control.setAttribute('aria-checked', String(value[key]))
@@ -385,6 +393,7 @@ async function act(button: HTMLButtonElement) {
   const item = items.find((i) => i.id === id)
   if (action?.startsWith('lib-')) return workspace.act(button, item)
   if (action?.startsWith('ai-')) return ai.act(action, button)
+  if (action?.startsWith('update-')) return appUpdates.act(button)
   switch (action) {
     case 'configure-ai':
       ai.open()
@@ -414,7 +423,7 @@ async function act(button: HTMLButtonElement) {
     case 'toggle':
       return togglePreference(key as keyof Preferences)
     case 'settings':
-      openModal(v.settings(prefs, ai.current))
+      openSettings()
       break
     case 'sidebar':
       app.classList.toggle('collapsed')
@@ -517,6 +526,10 @@ async function start() {
     render,
   })
   await Promise.all([ai.load(), workspace.load()])
+  appUpdates = new Updates(modal, openModal, () => prefs.online, () => workspace.jobs.running)
+  modal.addEventListener('cancel', (event) => {
+    if (appUpdates.installing) event.preventDefault()
+  })
   modal.addEventListener('close', () => {
     if (!modal.open) {
       workspace.closedModal()
@@ -535,6 +548,9 @@ async function start() {
   initialized = true
   render()
   await flushChanges()
+  void listen<UpdateProgress>('update-progress', ({ payload }) => appUpdates.progress(payload), target('main'))
+    .catch(() => { /* The native command can still finish without a progress bar. */ })
+  appUpdates.start()
   order.onchange = () => {
     localStorage.setItem('order', order.value)
     render()
@@ -544,7 +560,7 @@ async function start() {
     $('#results').scrollTop = 0
   }
   modal.onclick = (e) => {
-    if (e.target !== modal) return
+    if (e.target !== modal || appUpdates.installing) return
     const rect = modal.getBoundingClientRect()
     if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
       modal.close()
@@ -634,7 +650,7 @@ async function start() {
         break
       case ',':
         e.preventDefault()
-        openModal(v.settings(prefs, ai.current))
+        openSettings()
         break
     }
   })
