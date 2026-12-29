@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chrome 扩展隐私说明 · 赛博仓鼠</title>
+    <meta name="description" content="了解赛博仓鼠 Chrome 扩展如何在本机记录阅读时长、连接桌面收藏库，以及如何暂停和删除数据。" />
+    <link rel="icon" type="image/png" href="mark.png" />
+    <link rel="stylesheet" href="style.css" />
+    <style>
+      body::before {
+        height: 310px;
+      }
+      .wrap {
+        max-width: 820px;
+      }
+      main {
+        padding: clamp(22px, 5vw, 56px);
+        border: 1px solid var(--line);
+        border-radius: 24px;
+        background: white;
+        box-shadow: 0 12px 40px #25496c0d;
+      }
+      h1 {
+        margin: 12px 0 24px;
+        font-size: clamp(32px, 5vw, 46px);
+        line-height: 1.25;
+        white-space: normal;
+        text-wrap: balance;
+        text-indent: 0;
+        letter-spacing: -0.03em;
+        -webkit-text-stroke: 0;
+      }
+      h2 {
+        margin: 32px 0 12px;
+        font-size: 21px;
+        letter-spacing: 0;
+      }
+      p, li {
+        color: var(--soft);
+        line-height: 1.85;
+      }
+      p + p, li + li {
+        margin-top: 10px;
+      }
+      ul {
+        margin: 0;
+        padding-left: 1.25em;
+      }
+      strong {
+        color: var(--ink);
+      }
+      .product, li::marker {
+        color: var(--deep);
+        font-weight: 600;
+      }
+      main a {
+        color: var(--deep);
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      footer {
+        border: 0;
+        font-size: 14px;
+        color: var(--soft);
+      }
+      @media (max-width: 480px) {
+        .brand span {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="wrap">
+      <a class="brand" href="./" aria-label="赛博仓鼠 CyberHamster 首页">
+        <img src="mark.png" width="40" height="40" alt="" />
+        赛博仓鼠 <span>CyberHamster</span>
+      </a>
+      <nav aria-label="主导航"><a href="./">返回首页</a></nav>
+    </header>
+    <main class="wrap">
+      <p class="product">赛博仓鼠 · 阅读记录</p>
+      <h1>Chrome 扩展隐私说明</h1>
+      <p>
+        <strong>首次安装后，阅读计时默认暂停。</strong>点「开始记录」后，扩展会把阅读记录保存在这台设备的 Chrome 中。
+        扩展不会把阅读记录、收藏或笔记上传到开发者服务器或第三方服务，也不会出售这些数据或用它们投放广告。
+      </p>
+      <p>
+        本扩展仅为找回和管理阅读过的页面使用这些数据。对通过 Chrome API 获取的信息，本扩展的使用和传递遵守 Chrome 网上应用店用户数据政策中的<a href="https://developer.chrome.com/docs/webstore/program-policies/limited-use">有限使用要求</a>。
+      </p>
+
+      <h2>哪些页面会计时？</h2>
+      <p>
+        扩展只为当前获得焦点的 Chrome 窗口里正在看的普通网页和在线 PDF 计时，按网址保存标题、累计时长、访问次数和最后阅读时间。
+        扩展不会读取 Chrome 里已有的浏览历史，也不会提取网页或 PDF 正文来计时。
+      </p>
+      <p>
+        切换应用、锁屏或达到空闲时限后，计时会暂停。默认时限为 2 分钟，可以改为 1 或 5 分钟。
+        空闲状态由 Chrome 提供，扩展不记录按键内容。即使你还在看页面，长时间没有操作也可能暂停计时。
+      </p>
+      <p>
+        无痕窗口、本地文件、浏览器内部页面、常见内网地址及部分带敏感参数的网址会被跳过。
+        网页标题和完整网址仍可能包含搜索词、账号标识或分享链接。浏览敏感页面前，建议先暂停记录。
+      </p>
+
+      <h2>为什么需要访问网站？</h2>
+      <p>
+        扩展需要在普通 HTTP 和 HTTPS 网页上显示可收起的小仓鼠，以及在你把鼠标停在链接上时显示收藏按钮。
+        悬停时会检查链接地址，点击收藏后才会读取链接文字作为标题并尝试收藏。扩展不采集网页表单内容或 Cookie。
+      </p>
+      <p>
+        暂停计时后仍可使用收藏功能。你可以在扩展设置里分别关闭「网页悬浮球」和「链接悬停收藏」，也可以在 Chrome 中限制扩展的网站访问权限。
+        无法显示悬浮球时，可从 Chrome 工具栏打开面板。
+      </p>
+
+      <h2>什么时候会与桌面端交换数据？</h2>
+      <p>扩展通过 Chrome 的本机消息功能与同一台电脑上的赛博仓鼠通信。只使用阅读记录功能时，无需安装桌面端。</p>
+      <ul>
+        <li><strong>测试连接。</strong>安装、更新或检查连接时，测试消息仅发送扩展版本并读取桌面端版本，不含网址或阅读记录。桌面端在本次运行期间暂存最近一次检测成功的版本和时间。</li>
+        <li><strong>查看收藏。</strong>打开面板或刷新收藏状态时，即使计时已暂停，扩展也会用当前网页或所选链接的网址查询本机收藏库，读取对应的标题、标签和笔记。</li>
+        <li><strong>收藏与编辑。</strong>点击收藏会发送目标网址和标题。点击「保存修改」会把对应网址的标签和笔记写回桌面端。</li>
+        <li><strong>批量导入。</strong>点击「导入仓鼠」只会发送勾选项的标题、网址以及包含阅读时长、次数和最后阅读时间的笔记。若选择「复制导入文本」，这些信息会写入系统剪贴板，其他应用也可能读到。</li>
+      </ul>
+      <p>
+        扩展不会调用 AI 服务。桌面端的网页解析和可选 AI 总结是独立功能。使用这些功能时，桌面端可能访问原网站，或把标题、网址和正文片段发送给你配置的模型服务。
+      </p>
+
+      <h2>如何保留和删除数据？</h2>
+      <p>
+        设置、悬浮球位置和阅读记录保存在当前 Chrome 用户的本地扩展存储中，正在计时的状态仅在当前浏览器会话中保留。
+        扩展最多保留最近阅读的 500 个网址，处理记录时会清除超过 90 天未阅读的条目。
+      </p>
+      <p>
+        你可以在列表里逐条删除，在设置中选择「清空阅读记录」并确认，或卸载扩展以移除扩展的本地数据。
+        暂停计时不会删除已有记录。已写入桌面端的收藏、标签和笔记会单独保留，需要在桌面端删除并清理回收站。已有备份也需另行处理。
+      </p>
+
+      <h2>有隐私问题？</h2>
+      <p>
+        可以通过<a href="https://github.com/wqlttt/cyber-hamster/issues">项目反馈页</a>联系我们。
+        反馈内容公开可见，请勿附上私人网址、阅读记录、笔记或密钥。
+      </p>
+    </main>
+    <footer class="wrap">
+      <span>更新于 <time datetime="2026-12-29">2026 年 12 月 29 日</time></span>
+      <nav aria-label="相关链接"><a href="https://github.com/wqlttt/cyber-hamster">GitHub</a></nav>
+    </footer>
+  </body>
+</html>

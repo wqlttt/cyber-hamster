@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById('bookmark-' + id)
 
 // The desktop owns the bookmark. Read one URL when the user opens this
 // panel, and never put the user's notes or an undo token in page storage.
-export function mountBookmark(context) {
+export function mountBookmark(context, initialCheck) {
   const panel = document.getElementById('bookmark')
   const form = $('form')
   const tags = $('tags')
@@ -104,6 +104,12 @@ export function mountBookmark(context) {
     if (!quiet) status()
     render()
     try {
+      // Let the first handshake finish before launching another native host.
+      // Older desktop versions can still handle lookups without supporting ping.
+      if (quiet && initialCheck) {
+        await initialCheck
+        if (!target && link.url !== current?.url) return
+      }
       const result = await bookmarkRequest({ type, url: link.url, ...data })
       const bookmark = result.bookmark
       if (type === 'lookup') return received(bookmark)

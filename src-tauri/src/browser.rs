@@ -1,6 +1,7 @@
 //! Local imports and single-URL bookmark operations. No page fetch, AI,
 //! clipboard access or full-library download over native messaging.
 mod channel;
+mod chrome;
 mod registration;
 
 use crate::{
@@ -13,7 +14,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager, State, WebviewWindow, async_runtime};
 use tokio::time::timeout;
@@ -23,9 +24,30 @@ const ORIGIN: &str = "chrome-extension://bdiijngckjjifdbobbhmhddpficclkaf/";
 const OFFLINE: &str = "请打开仓鼠，并在「设置 → 浏览器插件」中连接当前浏览器。";
 const WAIT: Duration = Duration::from_secs(8);
 
+// Only enable the store path in a build that knows the published listing ID.
+// The unpacked version keeps its existing identity and browser-local history.
+fn store_id() -> Option<&'static str> {
+    option_env!("CYBER_HAMSTER_CHROME_STORE_ID")
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b)))
+}
+
+fn origins(edge: bool) -> Vec<String> {
+    let mut allowed = vec![ORIGIN.to_owned()];
+    if !edge && let Some(id) = store_id() {
+        let origin = format!("chrome-extension://{id}/");
+        if origin != ORIGIN {
+            allowed.push(origin);
+        }
+    }
+    allowed
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Ping {
+        version: String,
+    },
     Import {
         items: Vec<LinkDraft>,
     },
@@ -49,14 +71,27 @@ enum Request {
 }
 
 enum Change {
+    Verified(String),
     Imported(Vec<i64>),
     Bookmark(i64),
 }
 
-fn handle(db: &Library, bytes: &[u8], notify: impl FnOnce(Change)) -> Result<Value> {
+fn handle(
+    db: &Library,
+    bytes: &[u8],
+    desktop_version: &str,
+    notify: impl FnOnce(Change),
+) -> Result<Value> {
     let request =
         serde_json::from_slice(bytes).map_err(|_| "浏览器请求格式有误，请检查仓鼠版本。")?;
     match request {
+        Request::Ping { version } => {
+            if chrome::version(&version).is_none() {
+                return Err("插件版本格式有误。".into());
+            }
+            notify(Change::Verified(version));
+            Ok(json!({"ok":true,"version":desktop_version}))
+        }
         Request::Import { items } => {
             if !(1..=500).contains(&items.len()) {
                 return Err("请选择 1 到 500 条阅读记录".into());
@@ -144,7 +179,7 @@ pub fn native_host() -> bool {
     else {
         return false;
     };
-    if origin == ORIGIN {
+    if origins(false).iter().any(|allowed| allowed == origin) {
         let response = dirs::data_local_dir()
             .map(|dir| dir.join("app.cyberhamster.desktop"))
             .map(|dir| {
@@ -183,6 +218,13 @@ impl Connections {
 pub struct Bridge {
     dir: PathBuf,
     worker: Mutex<Option<async_runtime::JoinHandle<()>>>,
+    verified: Mutex<Option<Verification>>,
+}
+
+#[derive(Clone, Serialize)]
+struct Verification {
+    version: String,
+    time: u64,
 }
 
 impl Bridge {
@@ -190,14 +232,16 @@ impl Bridge {
         let bridge = Self {
             dir,
             worker: Mutex::new(None),
+            verified: Mutex::new(None),
         };
+        app.manage(bridge);
+        let bridge = app.state::<Bridge>();
         if let Ok(exe) = std::env::current_exe() {
             let connections = Connections::read(&bridge.dir, &exe);
             if (connections.chrome || connections.edge) && bridge.listen(app.handle()).is_err() {
                 eprintln!("未能接收浏览器导入，请在设置中重新连接。");
             }
         }
-        app.manage(bridge);
     }
 
     fn listen(&self, app: &tauri::AppHandle) -> Result<()> {
@@ -213,16 +257,40 @@ impl Bridge {
         let mut listener =
             channel::Listener::bind(&self.dir).map_err(|_| "无法打开本机浏览器连接")?;
         let app = app.clone();
+        let version = app.package_info().version.to_string();
         *worker = Some(async_runtime::spawn(async move {
             while let Ok(mut stream) = listener.accept().await {
                 let _ = timeout(WAIT, async {
                     let bytes = channel::read(&mut stream).await?;
-                    let result = handle(&app.state::<Library>(), &bytes, |change| match change {
-                        Change::Imported(ids) => {
-                            let _ = app.emit_to("main", "reading-imported", &ids);
-                        }
-                        Change::Bookmark(id) => crate::notify(&app, id),
-                    });
+                    let result =
+                        handle(
+                            &app.state::<Library>(),
+                            &bytes,
+                            &version,
+                            |change| match change {
+                                Change::Verified(version) => {
+                                    let bridge = app.state::<Bridge>();
+                                    if let Ok(mut check) = bridge.verified.lock()
+                                        && let Ok(exe) = std::env::current_exe()
+                                        && registration::registered(&bridge.dir, &exe, false)
+                                    {
+                                        let receipt = Verification {
+                                            version,
+                                            time: SystemTime::now()
+                                                .duration_since(UNIX_EPOCH)
+                                                .unwrap_or_default()
+                                                .as_secs(),
+                                        };
+                                        *check = Some(receipt.clone());
+                                        let _ = app.emit_to("main", "chrome-verified", receipt);
+                                    }
+                                }
+                                Change::Imported(ids) => {
+                                    let _ = app.emit_to("main", "reading-imported", &ids);
+                                }
+                                Change::Bookmark(id) => crate::notify(&app, id),
+                            },
+                        );
                     channel::write(&mut stream, &reply(result)).await
                 })
                 .await;
@@ -247,9 +315,18 @@ pub fn browser_connection(
     enabled: Option<bool>,
 ) -> Result<Connections> {
     main_only(&window)?;
+    connection(&window, &bridge, browser.as_deref(), enabled)
+}
+
+fn connection(
+    window: &WebviewWindow,
+    bridge: &Bridge,
+    browser: Option<&str>,
+    enabled: Option<bool>,
+) -> Result<Connections> {
     let exe = std::env::current_exe().map_err(|_| "找不到当前应用")?;
     if let Some(enabled) = enabled {
-        let edge = match browser.as_deref() {
+        let edge = match browser {
             Some("chrome") => false,
             Some("edge") => true,
             _ => return Err("请选择 Chrome 或 Edge".into()),
@@ -258,6 +335,9 @@ pub fn browser_connection(
             registration::register(&bridge.dir, &exe, edge)?;
         } else {
             registration::unregister(&bridge.dir, edge)?;
+            if !edge {
+                *bridge.verified.lock().map_err(|_| OFFLINE)? = None;
+            }
         }
     }
     let connections = Connections::read(&bridge.dir, &exe);
@@ -269,6 +349,73 @@ pub fn browser_connection(
     Ok(connections)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeAction {
+    Install,
+    Prepare,
+    Update,
+    Extensions,
+    Reveal,
+}
+
+#[derive(Serialize)]
+pub struct ChromeSetup {
+    available: bool,
+    registered: bool,
+    store: bool,
+    package: chrome::Info,
+    verified: Option<Verification>,
+}
+
+// A status query is read-only. Registration and opening Chrome both require a
+// deliberate click in the main desktop window. No arbitrary path or URL input.
+#[tauri::command]
+pub fn chrome_setup(
+    window: WebviewWindow,
+    bridge: State<Bridge>,
+    action: Option<ChromeAction>,
+) -> Result<ChromeSetup> {
+    main_only(&window)?;
+    let dir = &bridge.dir;
+    match action {
+        Some(ChromeAction::Install) => {
+            let id = store_id().ok_or("Chrome 商店版本尚未开放。")?;
+            connection(&window, &bridge, Some("chrome"), Some(true))?;
+            chrome::open_chrome(Some(id))?;
+        }
+        Some(ChromeAction::Prepare | ChromeAction::Update) => {
+            let update = matches!(action, Some(ChromeAction::Update));
+            chrome::prepare(dir, update)?;
+            if update {
+                *bridge.verified.lock().map_err(|_| OFFLINE)? = None;
+            }
+            connection(&window, &bridge, Some("chrome"), Some(true))?;
+            chrome::open_chrome(None)?;
+            if !update {
+                chrome::reveal(dir)?;
+            }
+        }
+        Some(ChromeAction::Extensions) => chrome::open_chrome(None)?,
+        Some(ChromeAction::Reveal) => chrome::reveal(dir)?,
+        None => {}
+    }
+    let exe = std::env::current_exe().map_err(|_| "找不到当前应用")?;
+    let registered = registration::registered(dir, &exe, false);
+    let verified = if registered {
+        bridge.verified.lock().map_err(|_| OFFLINE)?.clone()
+    } else {
+        None
+    };
+    Ok(ChromeSetup {
+        available: chrome::available(),
+        registered,
+        store: store_id().is_some(),
+        package: chrome::info(dir),
+        verified,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,10 +423,31 @@ mod tests {
 
     fn send(db: &Library, request: Value) -> (Value, Option<Change>) {
         let mut event = None;
-        let result = handle(db, request.to_string().as_bytes(), |change| {
-            event = Some(change)
-        });
+        let result = handle(
+            db,
+            request.to_string().as_bytes(),
+            "0.6.3-beta.3",
+            |change| event = Some(change),
+        );
         (serde_json::from_slice(&reply(result)).unwrap(), event)
+    }
+
+    #[test]
+    fn chrome_handshake_reports_versions_without_accepting_extra_data() {
+        let db = Library::open(Path::new(":memory:")).unwrap();
+        let (reply, event) = send(&db, json!({"type":"ping","version":"0.3.1"}));
+        assert_eq!(reply, json!({"ok":true,"version":"0.6.3-beta.3"}));
+        assert!(matches!(event, Some(Change::Verified(v)) if v == "0.3.1"));
+        for bad in [
+            json!({"type":"ping","version":"0.3.1", "url":PAGE}),
+            json!({"type":"ping","version":"0..3"}),
+            json!({"type":"ping","version":"99999.0"}),
+            json!({"type":"ping","version":"<script>"}),
+        ] {
+            let (reply, event) = send(&db, bad);
+            assert!(reply["error"].is_string() && event.is_none());
+        }
+        assert_eq!(origins(true), vec![ORIGIN.to_string()]);
     }
 
     const PAGE: &str = "https://example.org/paper.pdf#page=8";
@@ -464,7 +632,7 @@ mod tests {
             Library::open(Path::new(":memory:")).unwrap(),
         );
         let request = channel::read(&mut stream).await.unwrap();
-        let result = handle(&db, &request, |event| {
+        let result = handle(&db, &request, "0.6.3-beta.3", |event| {
             assert!(matches!(event, Change::Imported(_)))
         });
         channel::write(&mut stream, &reply(result)).await.unwrap();

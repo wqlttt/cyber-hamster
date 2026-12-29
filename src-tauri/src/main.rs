@@ -379,6 +379,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             browser::browser_connection,
+            browser::chrome_setup,
             updates::update_info,
             updates::check_update,
             updates::install_update,

@@ -29,6 +29,7 @@ async function boot(t, options = {}) {
   await page.addInitScript(
     ({
       count = 1,
+      chromeInfo = {},
       folders = [],
       existingKey = false,
       platform = 'Win32',
@@ -91,8 +92,13 @@ async function boot(t, options = {}) {
       const backups = { enabled: false, files: [] }
       const progress = (payload) => handlers['update-progress']({ event: 'update-progress', payload })
       const imported = (payload) => handlers['reading-imported']({ event: 'reading-imported', payload })
-      const connections = { chrome: false, edge: false }
-      window.fixture = { rows, calls, emit, make, folders, removed, backups, progress, imported }
+      const connections = { chrome: chromeInfo.registered || false, edge: false }
+      const local = { version: '0.3.1', path: '/test/ReadingExtension', state: chromeInfo.state || 'available' }
+      const verify = (version) => {
+        chromeInfo.verified = { version, time: 1700000000 }
+        handlers['chrome-verified']({ payload: chromeInfo.verified })
+      }
+      window.fixture = { rows, calls, emit, make, folders, removed, backups, progress, imported, verify }
       window.__TAURI_INTERNALS__ = {
         transformCallback(fn) {
           return callbacks.push(fn) - 1
@@ -198,7 +204,15 @@ async function boot(t, options = {}) {
               return structuredClone(settings)
             case 'preferences':
               return { online, monitor: true }
+            case 'chrome_setup':
+              if (['prepare', 'install', 'update'].includes(args.action)) {
+                connections.chrome = true
+                if (args.action !== 'install') local.state = 'installed'
+                if (chromeInfo.fail) throw new Error('请手动打开 Chrome')
+              }
+              return structuredClone({ ...chromeInfo, registered: connections.chrome, package: local })
             case 'browser_connection':
+              if (args.browser === 'chrome' && !args.enabled) chromeInfo.verified = null
               if (args.browser) connections[args.browser] = args.enabled
               return { ...connections }
             case 'update_info':
@@ -667,6 +681,7 @@ test('Chrome and Edge are opt-in independently and imports refresh the library',
   await act(p, 'browsers')
   const button = (name) => p.getByRole('button', { name, exact: true })
   await button('连接 Chrome').click()
+  await p.getByText('其他浏览器').click()
   await button('连接 Edge').click()
   await button('断开 Edge').click()
   assert.ok(await button('断开 Chrome').isVisible())
@@ -678,6 +693,68 @@ test('Chrome and Edge are opt-in independently and imports refresh the library',
   })
   await p.getByText('论文记录', { exact: true }).first().waitFor()
   assert.equal((await uiCalls(p, 'browser_connection')).length, 4)
+})
+
+test('Chrome onboarding is optional and never registers or launches a browser on its own', async (t) => {
+  const p = await boot(t, { count: 0, chromeInfo: { available: true } })
+  await p.getByText('把仓鼠带到 Chrome').waitFor()
+  assert.deepEqual(await uiCalls(p, 'chrome_setup'), [{}])
+  assert.deepEqual(await uiCalls(p, 'browser_connection'), [])
+  assert.equal(await p.evaluate(() => document.activeElement.textContent), '暂时跳过')
+  await p.keyboard.press('Enter')
+  await p.reload()
+  await p.locator('.welcome').waitFor()
+  assert.equal(await p.locator('dialog[open]').count(), 0)
+  assert.deepEqual(await uiCalls(p, 'chrome_setup'), [])
+})
+
+test('Chrome preview guides loading and waits for a real ping before showing verification', async (t) => {
+  const p = await boot(t, { count: 0, chromeInfo: { available: true } })
+  await p.setViewportSize({ width: 780, height: 560 })
+  await act(p, 'chrome-prepare')
+  await p.getByText('在 Chrome 完成安装').waitFor()
+  assert.equal(await p.locator('.chrome-path').textContent(), '/test/ReadingExtension')
+  assert.match(await p.locator('.chrome-panel').textContent(), /等待插件验证/)
+  assert.ok(await p.locator('dialog').evaluate((d) => d.scrollWidth <= d.clientWidth))
+  assert.deepEqual(await uiCalls(p, 'chrome_setup'), [{}, { action: 'prepare' }])
+  await p.evaluate(() => fixture.verify('0.3.1'))
+  await p.getByText('Chrome 已验证').waitFor()
+  assert.match(await p.locator('.chrome-panel').textContent(), /v0.3.1/)
+  assert.equal(await p.locator('.chrome-guide').count(), 0)
+  await p.getByText('断开 Chrome').click()
+  await p.getByText('连接 Chrome', { exact: true }).waitFor()
+  assert.doesNotMatch(await p.locator('.chrome-panel').textContent(), /已验证/)
+})
+
+test('Chrome store path only appears for configured builds and does not unpack files', async (t) => {
+  const p = await boot(t, { count: 0, chromeInfo: { available: true, store: true } })
+  await act(p, 'chrome-install')
+  await p.getByText(/等待插件验证/).waitFor()
+  assert.equal(await p.locator('.chrome-path').count(), 0)
+  assert.deepEqual(await uiCalls(p, 'chrome_setup'), [{}, { action: 'install' }])
+  await p.keyboard.press('Escape')
+  await p.evaluate(() => fixture.verify('0.3.1'))
+  assert.equal(await p.locator('dialog[open]').count(), 0)
+})
+
+test('an existing Chrome preview is only upgraded after an explicit backup and update', async (t) => {
+  const p = await boot(t, { chromeInfo: { available: true, registered: true, state: 'outdated' } })
+  assert.deepEqual(await uiCalls(p, 'chrome_setup'), [])
+  await act(p, 'settings')
+  await act(p, 'browsers')
+  await p.getByText('备份并更新').waitFor()
+  assert.deepEqual(await uiCalls(p, 'chrome_setup'), [{}])
+  await act(p, 'chrome-update')
+  await p.getByText('插件已更新，请在 Chrome 重新加载').waitFor()
+  assert.deepEqual(await uiCalls(p, 'chrome_setup'), [{}, { action: 'update' }])
+})
+
+test('a launch failure preserves the manual instructions and shows the actual registration state', async (t) => {
+  const p = await boot(t, { count: 0, chromeInfo: { available: true, fail: true } })
+  await act(p, 'chrome-prepare')
+  await p.getByText(/请手动打开 Chrome/).waitFor()
+  await p.getByText('断开 Chrome').waitFor()
+  assert.equal(await p.locator('.chrome-path').textContent(), '/test/ReadingExtension')
 })
 
 test('updates need explicit consent, display progress and recover after a failed install', async (t) => {

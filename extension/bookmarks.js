@@ -5,7 +5,7 @@ export async function nativeRequest(request) {
   try {
     response = await chrome.runtime.sendNativeMessage('app.cyberhamster.reading', request)
   } catch {
-    throw new Error('请打开新版仓鼠，在「设置 → 浏览器插件」点击「连接」。')
+    throw new Error('请打开仓鼠桌面端，在「设置 → 浏览器插件」中连接当前浏览器。')
   }
   if (response?.error) {
     const error = new Error(response.error)

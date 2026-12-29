@@ -5,10 +5,14 @@ import { join, relative } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 
 const dist = join(process.cwd(), 'extension')
-const { version } = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'))
+const store = process.argv.includes('--store')
+const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'))
+const { version } = manifest
+// The store assigns its own ID. Keep the unpacked preview key and history intact.
+if (store) delete manifest.key
 if (!/^\d+(?:\.\d+){1,3}$/.test(version)) throw new Error('无效的扩展版本')
-const output = join('dist', 'reading-preview')
-const out = join(output, `CyberHamster-Reading-${version}.zip`)
+const output = join('dist', store ? 'chrome-store' : 'reading-preview')
+const out = join(output, `CyberHamster-${store ? 'Chrome' : 'Reading'}-${version}.zip`)
 mkdirSync(output, { recursive: true })
 
 function walk(dir) {
@@ -43,7 +47,9 @@ let offset = 0
 for (const file of walk(dist)) {
   const name = relative(dist, file).replaceAll('\\', '/')
   const nameBuf = Buffer.from(name, 'utf8')
-  const data = readFileSync(file)
+  const data = store && name === 'manifest.json'
+    ? Buffer.from(JSON.stringify(manifest, null, 2) + '\n')
+    : readFileSync(file)
   const compressed = deflateRawSync(data)
   const useDeflate = compressed.length < data.length
   const body = useDeflate ? compressed : data

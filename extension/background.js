@@ -1,5 +1,6 @@
 import { advance, pageFor } from './tracker.js'
 import { panelRequest, syncFloating } from './panels.js'
+import { checkChrome } from './chrome-connection.js'
 
 const alarm = 'reading-checkpoint'
 const defaults = { paused: true, idleSeconds: 120, started: false }
@@ -65,10 +66,14 @@ function observe(event = {}) {
   return pending
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   // The injected button only needs a position. History stays in trusted contexts.
   chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })
-  return observe()
+  // A first install has no running clock to resume. Do not look up any tab
+  // or history to verify the desktop connection.
+  const check = checkChrome()
+  if (details?.reason === 'install') return check
+  return Promise.all([check, observe()])
 })
 chrome.storage.onChanged?.addListener(syncFloating)
 chrome.runtime.onStartup.addListener(() => observe())
@@ -87,6 +92,11 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
 })
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return
+  if (message?.type === 'check-chrome') {
+    if (sender.tab?.incognito || sender.url?.split('#')[0] !== chrome.runtime.getURL('popup.html')) return
+    checkChrome().then(reply)
+    return true
+  }
   if (!commands.includes(message?.type)) {
     panelRequest(message, sender).then(reply, () => reply({ ok: false }))
     return true

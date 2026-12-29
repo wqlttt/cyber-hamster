@@ -1,0 +1,60 @@
+.chrome-intro {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border-radius: 13px;
+  padding: 19px;
+  margin-bottom: 12px;
+  background: linear-gradient(95deg, #e9f6ff 19%, #eff9ffde 62%, #e3f6ff26), url('/coast.webp') center 52% / cover;
+}
+.chrome-intro strong {
+  font-size: 17px;
+}
+.chrome-intro p {
+  color: var(--sub);
+  font-size: 13px;
+  margin-top: 3px;
+}
+.chrome-panel .privacy {
+  align-items: flex-start;
+  line-height: 1.65;
+}
+.chrome-panel .privacy .icon {
+  margin-top: 2px;
+}
+.chrome-guide {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.chrome-guide ol {
+  margin-bottom: 0;
+  padding-left: 1.5em;
+}
+.chrome-guide button + button {
+  margin-left: 6px;
+}
+.chrome-path {
+  display: block;
+  margin: 9px 0 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--soft);
+  color: var(--sub);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+.chrome-other {
+  margin-top: 16px;
+}
+.chrome-other summary {
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.chrome-other .option {
+  border-bottom: 0;
+  padding-bottom: 0;
+}

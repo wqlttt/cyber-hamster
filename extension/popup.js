@@ -1,5 +1,6 @@
 import { importReadings, exportText } from './import.js'
 import { mountBookmark } from './bookmark-panel.js'
+import { isChrome } from './chrome-connection.js'
 
 const $ = (selector) => document.querySelector(selector)
 const selected = new Set()
@@ -197,6 +198,47 @@ async function pagePreferences() {
   }
 }
 
+function mountConnection() {
+  if (!isChrome() || !chrome.runtime.getManifest) return
+  $('#chrome-guide').hidden = $('#chrome-connection').hidden = false
+  $('#connect-guide').hidden = true
+  const button = $('#check-connection')
+  const status = $('#connection-state')
+  const help = $('#connection-help')
+  async function check() {
+    button.disabled = true
+    status.classList.remove('ready')
+    status.textContent = '正在检测桌面端…'
+    help.textContent = '仅在本机检测，不发送网址或阅读记录。'
+    let result
+    try {
+      result = await chrome.runtime.sendMessage({ type: 'check-chrome' })
+    } catch {
+      // The extension may have been reloaded while this panel was open.
+    }
+    if (result?.state === 'ready') {
+      status.classList.add('ready')
+      status.textContent = '已连接仓鼠 ' + result.version
+      help.textContent = '可以收藏网页、编辑标签和笔记，或导入选中的阅读记录。'
+    } else if (result?.state === 'incompatible') {
+      status.textContent = '桌面端未通过验证'
+      help.textContent = '旧版仓鼠不支持连接检测。请更新桌面端后重试。'
+    } else if (result?.state === 'offline') {
+      status.textContent = '未连接桌面端'
+      help.textContent = '请打开仓鼠，在「设置 → 浏览器插件」中连接 Chrome，再点击「重新检测」。未连接时仍可记录阅读时长。'
+    } else if (result?.state === 'unsupported') {
+      status.textContent = '浏览器不支持连接检测'
+      help.textContent = '请更新 Google Chrome 后重试。'
+    } else {
+      status.textContent = '暂时无法检测'
+      help.textContent = '请刷新网页或从 Chrome 工具栏重新打开插件。'
+    }
+    button.disabled = false
+  }
+  button.onclick = check
+  return check()
+}
+
 async function mount() {
   const embedded = window !== window.top
   let context
@@ -221,7 +263,7 @@ async function mount() {
     })
   }
   document.body.hidden = false
-  const bookmark = mountBookmark(context)
+  const bookmark = mountBookmark(context, mountConnection())
   $('#start').onclick = () => request('configure', { paused: false })
   $('#toggle').onclick = () => request('configure', { paused: !state.paused })
   $('#idle').onchange = () => request('configure', { idleSeconds: Number($('#idle').value) })

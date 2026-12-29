@@ -1,5 +1,5 @@
 //! Per-browser, current-user native messaging registration.
-use super::{HOST, ORIGIN};
+use super::{HOST, ORIGIN, origins};
 use crate::store::Result;
 use serde_json::{Value, json};
 use std::{
@@ -64,7 +64,7 @@ pub(super) fn registered(dir: &Path, exe: &Path, edge: bool) -> bool {
             return false;
         }
     }
-    matches!(read(&path), Ok(Some(value)) if value["path"].as_str().is_some_and(|s| Path::new(s) == exe))
+    matches!(read(&path), Ok(Some(value)) if value["allowed_origins"] == json!(origins(edge)) && value["path"].as_str().is_some_and(|s| Path::new(s) == exe))
 }
 
 pub(super) fn register(dir: &Path, exe: &Path, edge: bool) -> Result<()> {
@@ -91,7 +91,8 @@ fn read(path: &Path) -> Result<Option<Value>> {
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| CONFLICT)?;
     if value["name"] != HOST
         || value["type"] != "stdio"
-        || value["allowed_origins"] != json!([ORIGIN])
+        || (value["allowed_origins"] != json!([ORIGIN])
+            && value["allowed_origins"] != json!(origins(false)))
     {
         return Err(CONFLICT.into());
     }
@@ -122,10 +123,15 @@ fn configure(dir: &Path, exe: Option<&Path>, edge: bool) -> Result<()> {
     let apply = || registry(&path, edge, exe.is_some());
     #[cfg(not(windows))]
     let apply = || Ok(());
-    set_manifest(&path, exe, apply)
+    set_manifest(&path, exe, edge, apply)
 }
 
-fn set_manifest(path: &Path, exe: Option<&Path>, apply: impl FnOnce() -> Result<()>) -> Result<()> {
+fn set_manifest(
+    path: &Path,
+    exe: Option<&Path>,
+    edge: bool,
+    apply: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     let old = read(path)?;
     let next = match exe {
         Some(exe) => Some(json!({
@@ -133,7 +139,7 @@ fn set_manifest(path: &Path, exe: Option<&Path>, apply: impl FnOnce() -> Result<
             "description": "CyberHamster reading import",
             "path": exe.to_str().ok_or(IO_ERROR)?,
             "type": "stdio",
-            "allowed_origins": [ORIGIN],
+            "allowed_origins": origins(edge),
         })),
         None => None,
     };
@@ -208,20 +214,20 @@ mod tests {
         let path = dir.path().join("test/host.json");
         let exe = dir.path().join("仓鼠 test");
         for _ in 0..2 {
-            set_manifest(&path, Some(&exe), || Ok(())).unwrap();
+            set_manifest(&path, Some(&exe), false, || Ok(())).unwrap();
         }
         let data = read(&path).unwrap().unwrap();
         assert_eq!(data["name"], HOST);
         assert_eq!(data["type"], "stdio");
         assert_eq!(data["path"], json!(exe));
-        assert_eq!(data["allowed_origins"], json!([ORIGIN]));
+        assert_eq!(data["allowed_origins"], json!(origins(false)));
         let moved = dir.path().join("moved");
-        assert!(set_manifest(&path, Some(&moved), || Err("failed".into())).is_err());
+        assert!(set_manifest(&path, Some(&moved), false, || Err("failed".into())).is_err());
         assert_eq!(read(&path).unwrap().unwrap(), data);
-        set_manifest(&path, Some(&moved), || Ok(())).unwrap();
+        set_manifest(&path, Some(&moved), false, || Ok(())).unwrap();
         assert_eq!(read(&path).unwrap().unwrap()["path"], json!(moved));
         for _ in 0..2 {
-            set_manifest(&path, None, || Ok(())).unwrap();
+            set_manifest(&path, None, false, || Ok(())).unwrap();
         }
         assert!(!path.exists());
     }
@@ -230,9 +236,13 @@ mod tests {
     fn another_host_is_not_modified() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("other.json");
+        let foreign = json!({"name": HOST,"type":"stdio","allowed_origins":[ORIGIN, "chrome-extension://untrusted/"]});
+        fs::write(&path, foreign.to_string()).unwrap();
+        assert!(set_manifest(&path, Some(dir.path()), false, || Ok(())).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), foreign.to_string());
         fs::write(&path, b"other").unwrap();
-        assert!(set_manifest(&path, Some(dir.path()), || Ok(())).is_err());
-        assert!(set_manifest(&path, None, || Ok(())).is_err());
+        assert!(set_manifest(&path, Some(dir.path()), false, || Ok(())).is_err());
+        assert!(set_manifest(&path, None, false, || Ok(())).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"other");
     }
 }

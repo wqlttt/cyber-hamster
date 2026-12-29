@@ -9,7 +9,7 @@ import { AIConfig } from './ai'
 import { Workspace } from './workspace'
 import { Updates, type UpdateProgress } from './updates'
 import { parseLinks } from './batch'
-import { heading } from './desktop'
+import { ChromeSetup, type Verification } from './chrome'
 
 document.documentElement.classList.toggle('windows', navigator.platform.startsWith('Win'))
 const app = document.querySelector<HTMLElement>('#app')!
@@ -71,6 +71,7 @@ let modal: HTMLDialogElement, search: HTMLInputElement, order: HTMLSelectElement
 let ai: AIConfig
 let workspace: Workspace
 let appUpdates: Updates
+let chromeSetup: ChromeSetup
 let setRows: ReturnType<typeof resultsView>
 let navItems: Bookmark[] | undefined, navFilter: Filter | undefined
 const covers = new Map<string, string>()
@@ -260,30 +261,6 @@ function openSettings() {
   openModal(v.settings(prefs, ai.current))
   appUpdates.paint()
 }
-async function browserConnection(button: HTMLButtonElement) {
-  const browser = button.dataset.browser
-  const enabled = browser ? button.dataset.connected !== 'true' : undefined
-  button.disabled = true
-  try {
-    const connections = await invoke<Record<string, boolean>>('browser_connection', { browser, enabled })
-    if (!button.isConnected || !modal.open) return
-    openModal(`<section class="settings">${heading('浏览器插件', 'settings')}
-      <p class="description">连接「赛博仓鼠 · 阅读记录」，在浏览器里收藏网页、编辑标签和笔记，或导入勾选的阅读记录。</p>
-      ${['Chrome', 'Edge'].map((label) => {
-        const key = label.toLowerCase()
-        const connected = connections[key]
-        return `<div class="option"><div><strong>${label}</strong>
-          <p>${connected ? '已连接，可同步收藏和导入阅读记录' : '未连接'}</p></div>
-          <button class="secondary" data-action="browsers" data-browser="${key}" data-connected="${connected}"
-            aria-label="${connected ? '断开' : '连接'} ${label}">${connected ? '断开' : '连接'}</button></div>`
-      }).join('')}
-      <p class="privacy">${v.icon('LockKeyhole', 16)}打开插件面板时可查看、修改对应网址的标签和笔记。撤销新收藏会将它移入回收站。导入阅读记录会跳过已有收藏，时长会写入新收藏的笔记。</p>
-      <p class="footnote">使用时请保持仓鼠运行。插件与桌面端只在本机通信，不调用 AI。断开连接后，浏览器计时仍可单独使用。</p></section>`)
-    if (browser) toast(enabled ? '已连接浏览器插件' : '已断开连接')
-  } finally {
-    button.disabled = false
-  }
-}
 function navigate(next: Filter = home) {
   if (workspace.selecting) workspace.endSelection()
   modal.close()
@@ -418,6 +395,7 @@ async function act(button: HTMLButtonElement) {
   const item = items.find((i) => i.id === id)
   if (action?.startsWith('lib-')) return workspace.act(button, item)
   if (action?.startsWith('ai-')) return ai.act(action, button)
+  if (action === 'browsers' || action?.startsWith('chrome-')) return chromeSetup.act(button)
   if (action?.startsWith('update-')) return appUpdates.act(button)
   switch (action) {
     case 'configure-ai':
@@ -450,8 +428,6 @@ async function act(button: HTMLButtonElement) {
     case 'settings':
       openSettings()
       break
-    case 'browsers':
-      return browserConnection(button)
     case 'sidebar':
       app.classList.toggle('collapsed')
       localStorage.setItem('collapsed', String(app.classList.contains('collapsed')))
@@ -553,6 +529,7 @@ async function start() {
     render,
   })
   await Promise.all([ai.load(), workspace.load()])
+  chromeSetup = new ChromeSetup(modal, openModal)
   appUpdates = new Updates(modal, openModal, () => prefs.online, () => workspace.jobs.running)
   modal.addEventListener('cancel', (event) => {
     if (appUpdates.installing) event.preventDefault()
@@ -571,6 +548,7 @@ async function start() {
     },
     target('main'),
   )
+  await listen<Verification>('chrome-verified', ({ payload }) => chromeSetup.verified(payload), target('main'))
   await listen<number[]>('reading-imported', ({ payload }) => {
     void refreshAll(payload).catch(fail)
   }, target('main'))
@@ -581,6 +559,7 @@ async function start() {
   void listen<UpdateProgress>('update-progress', ({ payload }) => appUpdates.progress(payload), target('main'))
     .catch(() => { /* The native command can still finish without a progress bar. */ })
   appUpdates.start()
+  if (!items.length) void chromeSetup.offer()
   order.onchange = () => {
     localStorage.setItem('order', order.value)
     render()
