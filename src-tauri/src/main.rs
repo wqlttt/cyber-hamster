@@ -6,6 +6,8 @@ mod desktop;
 mod messages;
 mod profiles;
 mod store;
+#[cfg(any(windows, target_os = "macos"))]
+mod tray;
 #[cfg(windows)]
 mod windows;
 
@@ -335,6 +337,8 @@ fn main() {
             };
             #[cfg(windows)]
             windows::setup(app)?;
+            #[cfg(any(windows, target_os = "macos"))]
+            tray::setup(app)?;
             let prefs = db.preferences()?;
             app.manage(db);
             app.manage(profiles::Profiles::open(&dir.join("profiles.sqlite3"))?);
@@ -408,10 +412,17 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("无法启动赛博仓鼠");
-    app.run(|_handle, _event| {
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = _event {
-            show_main(_handle)
-        }
-    });
+    #[cfg(target_os = "macos")]
+    {
+        // Match LSUIElement before the event loop applies its default launch policy.
+        let mut app = app;
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        app.run(|handle, event| {
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main(handle)
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    app.run(|_, _| {});
 }

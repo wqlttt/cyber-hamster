@@ -552,10 +552,18 @@ test('summary provenance is visible, including a site introduction without a ful
   assert.equal(await page.textContent('.summary-source'), '根据网站简介')
 })
 
+test('macOS settings point to the menu bar for reopening and quitting', async (t) => {
+  const page = await boot(t, { platform: 'MacIntel' })
+  await page.click('[data-action="settings"]')
+  const hint = await page.getByRole('dialog', { name: '设置' }).locator('.footnote').innerText()
+  assert.match(hint, /菜单栏.*重新打开.*右键.*完全退出/)
+})
+
 test('settings changes keep keyboard focus and cannot replace a newly opened dialog', async (t) => {
   const page = await boot(t)
   await page.keyboard.press('Control+,')
   const settings = page.getByRole('dialog', { name: '设置' })
+  assert.match(await settings.locator('.footnote').innerText(), /系统托盘.*重新打开.*右键.*完全退出/)
   const monitor = settings.getByRole('switch', { name: '剪贴板提醒' })
   await monitor.focus()
   await page.keyboard.press('Space')

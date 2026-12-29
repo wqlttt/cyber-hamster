@@ -502,6 +502,6 @@ export function settings(prefs: Preferences, profile?: Profile) {
    <div class="option"><div><strong>收藏数据</strong><p>导入链接、检查重复或失效、管理回收站和本地备份。</p></div>
     <button class="secondary" data-action="lib-tools">数据管理${icon('ChevronRight', 14)}</button></div>
    <p class="privacy">${icon('LockKeyhole', 16)}收藏保存在本机。根据读取设置，AI 服务会收到正文、网址、网站简介或视频文案。</p>
-   <p class="footnote">关闭窗口后仍在后台运行。${windows ? '单击系统托盘图标可重新打开，右键可完全退出。' : '按 ⌘ Q 完全退出。'}</p>
+   <p class="footnote">关闭窗口后仍在后台运行。单击${windows ? '系统托盘' : '菜单栏'}中的仓鼠可重新打开，右键选择「完全退出」。</p>
    </section>`
 }

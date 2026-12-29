@@ -34,10 +34,12 @@ Windows 需要 WebView2，安装包可联网补装。安装程序支持简体中
 | 粘贴 | ⌘V | Ctrl+V |
 | 多选时选中全部筛选结果 | ⌘A | Ctrl+A |
 | 退出多选 | Esc | Esc |
-| 恢复已关闭的主窗口 | 点 Dock 图标 | 单击系统托盘图标，或再次启动程序 |
-| 完全退出 | ⌘Q | 右键单击托盘图标，选择「完全退出」 |
+| 恢复已关闭的主窗口 | 单击菜单栏中的仓鼠图标 | 单击系统托盘图标，或再次启动程序 |
+| 完全退出 | ⌘Q，或右键单击菜单栏图标，选择「完全退出」 | 右键单击托盘图标，选择「完全退出」 |
 
 关闭主窗口后仍在后台运行。收藏只保存在本机，暂不提供跨设备同步。
+
+当前源码构建的 macOS 版常驻屏幕右上角菜单栏，打开主窗口时也不占用 Dock。使用上方下载的 v0.6.0 时，仍可点 Dock 图标恢复窗口，按 ⌘Q 退出。
 
 ## 批量整理
 
@@ -178,5 +180,5 @@ PATH="$PWD/dist/dmg-env/bin:$PATH" npm run dmg
 应用使用 Rust、Tauri 2、TypeScript 和 SQLite。官网由 GitHub Pages 直接部署 `main` 分支的 `docs/`，不需要单独构建。
 
 - `crates/extract` 是独立的 Rust 解析库，域名和关键词表在 `src/rules.rs`。
-- `src-tauri/src` 管理原生窗口、macOS 与 Windows 剪贴板、Windows 托盘、后台解析队列与存储。
+- `src-tauri/src` 管理原生窗口、剪贴板、macOS 菜单栏、Windows 托盘、后台解析队列与存储。
 - `ui/src` 包含收藏夹界面、交互和筛选逻辑。`ui/public` 存放小图标和海岸插画，图标源文件为 `assets/hamster.png`。
