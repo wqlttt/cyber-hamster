@@ -79,6 +79,20 @@ body:has(#bookmark-form:not([hidden])) :is(#welcome, main, #notice, #settings, #
 #bookmark-undo:hover, #bookmark-reload:hover { text-decoration: underline; }
 #bookmark-save, #bookmark-edit { color: #065bb9; background: #f1f7ff; border-color: #cce2fd; }
 #bookmark-save:hover, #bookmark-edit:hover { background: #deeeff; border-color: #9bc6f7; }
+#bookmark-article {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: var(--soft);
+}
+#bookmark-article p { margin-top: 2px; font-size: 12px; }
+#bookmark-send { height: 32px; padding: 0 10px; font-size: 13px; }
 #bookmark-status { color: #147665; margin-top: 7px; font-size: 13px; overflow-wrap: anywhere; }
 #bookmark-status.error { color: var(--danger); }
 #bookmark-form label { justify-content: space-between; margin: 12px 0 5px; font-weight: 600; }
@@ -184,6 +198,7 @@ footer label { display: flex; gap: 9px; align-items: center; cursor: pointer; fo
 html:has(.panel) { overscroll-behavior: contain; }
 body.panel { width: 100%; max-width: 404px; overflow-y: auto; }
 .panel #welcome img { width: 100%; height: auto; }
+#bookmark:has(#bookmark-article:not([hidden])) ~ #welcome img { height: 86px; object-fit: cover; object-position: 50% 69%; }
 .panel #preferences, .panel #welcome { overflow-y: auto; }
 #collapse { color: var(--sub); background: #ffffffb8; border-radius: 50%; }
 #collapse:hover { color: var(--deep, #0655b3); background: white; }

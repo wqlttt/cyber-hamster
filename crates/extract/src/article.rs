@@ -1,5 +1,6 @@
 //! Extract public page prose from the DOM already used to read bookmark metadata.
 use scraper::{ElementRef, Html, Selector};
+use serde_json::Value;
 use std::collections::HashSet;
 
 use crate::clean;
@@ -12,16 +13,30 @@ fn priority(el: ElementRef<'_>) -> u8 {
     let element = el.value();
     if matches!(
         element.id(),
-        Some("mw-content-text" | "js_content" | "article_content" | "readme")
+        Some(
+            "mw-content-text"
+                | "js_content"
+                | "article_content"
+                | "article-body"
+                | "article-content"
+                | "post-content"
+                | "readme"
+        )
     ) || el.attr("itemprop") == Some("articleBody")
         || el.attr("class").is_some_and(|classes| {
             classes.split_ascii_whitespace().any(|s| {
                 matches!(
                     s,
                     "article-content"
+                        | "article__content"
                         | "article-body"
+                        | "article__body"
                         | "entry-content"
+                        | "post-body"
                         | "post-content"
+                        | "markdown-section"
+                        | "theme-doc-markdown"
+                        | "wp-block-post-content"
                         | "rich_media_content"
                         | "Post-RichTextContainer"
                         | "markdown-body"
@@ -44,6 +59,36 @@ fn priority(el: ElementRef<'_>) -> u8 {
 
 fn skip(el: ElementRef<'_>) -> bool {
     excluded(el, false)
+}
+
+fn hidden(el: ElementRef<'_>, completed: bool) -> bool {
+    if (!completed && el.attr("hidden").is_some())
+        || el.attr("inert").is_some()
+        || el
+            .attr("aria-hidden")
+            .is_some_and(|s| s.eq_ignore_ascii_case("true"))
+        || el
+            .attr("contenteditable")
+            .is_some_and(|s| !s.eq_ignore_ascii_case("false"))
+    {
+        return true;
+    }
+    if let Some(style) = el.attr("style") {
+        let mut css = style.to_ascii_lowercase();
+        css.retain(|c| !c.is_ascii_whitespace());
+        if css.contains("display:none")
+            || css.contains("visibility:hidden")
+            || css
+                .split(';')
+                .any(|pair| matches!(pair, "opacity:0" | "opacity:0!important"))
+        {
+            return true;
+        }
+    }
+    el.attr("class").is_some_and(|s| {
+        s.split_ascii_whitespace()
+            .any(|c| matches!(c, "hidden" | "sr-only" | "visually-hidden" | "d-none"))
+    })
 }
 
 fn excluded(el: ElementRef<'_>, completed: bool) -> bool {
@@ -71,19 +116,20 @@ fn excluded(el: ElementRef<'_>, completed: bool) -> bool {
             | "sup"
     ) || matches!(
         el.attr("role"),
-        Some("menu" | "navigation" | "dialog" | "banner" | "contentinfo" | "complementary")
-    ) || (!completed && el.attr("hidden").is_some())
-        || el.attr("inert").is_some()
-        || el.attr("aria-hidden") == Some("true")
+        Some(
+            "menu"
+                | "navigation"
+                | "dialog"
+                | "banner"
+                | "contentinfo"
+                | "complementary"
+                | "textbox"
+                | "search"
+        )
+    ) || (el.value().name() == "details" && el.attr("open").is_none())
+        || hidden(el, completed)
     {
         return true;
-    }
-    if let Some(style) = el.attr("style") {
-        let mut css = style.to_ascii_lowercase();
-        css.retain(|c| !c.is_ascii_whitespace());
-        if css.contains("display:none") || css.contains("visibility:hidden") {
-            return true;
-        }
     }
     ["id", "class"]
         .into_iter()
@@ -112,8 +158,14 @@ fn excluded(el: ElementRef<'_>, completed: bool) -> bool {
                             | "share"
                             | "social"
                             | "banner"
+                            | "ad"
                             | "ads"
                             | "advertisement"
+                            | "sponsored"
+                            | "newsletter"
+                            | "promo"
+                            | "pagination"
+                            | "recommend"
                             | "references"
                             | "editsection"
                             | "cookies"
@@ -128,10 +180,23 @@ fn excluded(el: ElementRef<'_>, completed: bool) -> bool {
         })
 }
 
+// Structured data normally lives in <head>. Do not lift a script (or the
+// fallback description) out of a hidden wrapper, sidebar or comment section.
+pub(super) fn eligible_source(el: ElementRef<'_>) -> bool {
+    !hidden(el, false)
+        && !el
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .enumerate()
+            .any(|(depth, parent)| {
+                depth >= MAX_DEPTH || (parent.value().name() != "head" && skip(parent))
+            })
+}
+
 /// Fallback headings and lead paragraphs can contain embedded scripts and
 /// hidden text. Apply the same exclusions before using one as a title.
 pub fn snippet(element: ElementRef<'_>) -> String {
-    if skip(element) {
+    if skip(element) || !eligible_source(element) {
         return String::new();
     }
     let mut raw = String::new();
@@ -160,32 +225,52 @@ pub fn snippet(element: ElementRef<'_>) -> String {
     clean(&raw, 260)
 }
 
-pub(super) fn wall(line: &str) -> bool {
-    let text = line.to_ascii_lowercase();
+fn gated(text: &str) -> bool {
     [
         "verify you are human",
         "checking your browser",
-        "enable javascript and cookies",
-        "enable javascript to run this app",
-        "enable javascript to continue",
         "sign in to continue",
         "log in to continue",
         "subscribe to continue",
-        "accept all cookies",
-        "we use cookies",
+        "subscribe to read",
+        "sign in to read",
+        "log in to read",
         "请完成验证",
         "完成安全验证",
         "点击验证",
         "登录后查看",
+        "登录后阅读",
         "登录后继续",
+        "订阅后阅读",
+        "付费后阅读",
         "扫码登录",
-        "同意隐私政策",
         "环境异常",
         "滑动验证码",
     ]
     .iter()
     .any(|token| text.contains(token))
 }
+
+fn boilerplate(text: &str) -> bool {
+    [
+        "enable javascript and cookies",
+        "enable javascript to run this app",
+        "enable javascript to continue",
+        "accept all cookies",
+        "we use cookies",
+        "同意隐私政策",
+    ]
+    .iter()
+    .any(|token| text.contains(token))
+}
+
+pub(super) fn wall(line: &str) -> bool {
+    let text = line.to_ascii_lowercase();
+    gated(&text) || boilerplate(&text)
+}
+
+// A gate in the displayed page rules out every fallback, including JSON.
+struct AccessGate;
 
 #[derive(Default)]
 struct Prose {
@@ -197,10 +282,18 @@ struct Prose {
 
 impl Prose {
     // Discard isolated link lists and navigation labels but retain links in sentences.
-    fn flush(&mut self, title: &str) {
-        if self.plain >= 6 {
+    fn flush(&mut self, title: &str) -> Result<(), AccessGate> {
+        if self.plain >= 4 {
             let line = clean(&self.line, LIMIT);
-            if !line.is_empty() && !line.eq_ignore_ascii_case(title) && !wall(&line) {
+            let lower = line.to_ascii_lowercase();
+            if gated(&lower) {
+                return Err(AccessGate);
+            }
+            if self.plain >= 6
+                && !line.is_empty()
+                && !line.eq_ignore_ascii_case(title)
+                && !boilerplate(&lower)
+            {
                 self.text.push_str(&line);
                 self.text.push('\n');
                 self.score += self.plain;
@@ -208,6 +301,7 @@ impl Prose {
         }
         self.line.clear();
         self.plain = 0;
+        Ok(())
     }
 }
 
@@ -229,15 +323,17 @@ fn completed_segments(html: &Html) -> HashSet<String> {
                         .as_comment()
                         .is_some_and(|comment| &**comment == "$?")
                 })
-                && !el.ancestors().filter_map(ElementRef::wrap).any(skip)
+                && eligible_source(el)
             {
                 slots.insert(id);
             }
             continue;
         }
-        if el
-            .attr("type")
-            .is_some_and(|t| !matches!(t, "text/javascript" | "application/javascript" | "module"))
+        if slots.is_empty()
+            || el.attr("type").is_some_and(|t| {
+                !matches!(t, "text/javascript" | "application/javascript" | "module")
+            })
+            || !eligible_source(el)
         {
             continue;
         }
@@ -266,20 +362,158 @@ fn completed_segments(html: &Html) -> HashSet<String> {
     completed
 }
 
-pub fn extract(html: &Html, title: &str) -> Option<String> {
-    if wall(title) {
-        return None;
-    }
-    visible_prose(html, title, &HashSet::new()).or_else(|| {
-        let segments = completed_segments(html);
-        if segments.is_empty() {
-            return None;
-        }
-        visible_prose(html, title, &segments)
-    })
+fn restricted(item: &Value) -> bool {
+    ["isAccessibleForFree", "isPublic", "isFree"]
+        .iter()
+        .any(|key| item.get(*key).is_some_and(|flag| flag != true))
+        || item.get("visibility").is_some_and(|v| v != "public")
+        || [
+            "isPrivate",
+            "private",
+            "isDraft",
+            "isPreview",
+            "isHidden",
+            "isPremium",
+            "isPaywalled",
+            "requiresLogin",
+            "requiresSubscription",
+        ]
+        .iter()
+        .any(|key| item.get(*key).is_some_and(|flag| flag != false))
 }
 
-fn visible_prose(html: &Html, title: &str, segments: &HashSet<String>) -> Option<String> {
+fn restricted_article(item: &Value) -> bool {
+    restricted(item)
+        || match &item["hasPart"] {
+            Value::Array(parts) => parts.iter().any(restricted),
+            part => restricted(part),
+        }
+}
+
+// Ignore arbitrary app state, recommendations and user data. Only accept an
+// explicitly public, titled article from the page's own Next.js payload.
+fn next_article(html: &Html, title: &str) -> Option<String> {
+    let selector =
+        Selector::parse("script#__NEXT_DATA__[type='application/json']:not([src])").ok()?;
+    let mut scripts = html.select(&selector);
+    let script = scripts.next()?;
+    if scripts.next().is_some() || !eligible_source(script) {
+        return None;
+    }
+    let raw = script.text().next().filter(|s| s.len() <= 192 * 1024)?;
+    let data = serde_json::from_str::<Value>(raw).ok()?;
+    let props = &data["props"]["pageProps"];
+    let entry = match (props.get("article"), props.get("post")) {
+        (Some(item), None) | (None, Some(item)) => item,
+        _ => return None,
+    };
+    let heading = entry
+        .get("headline")
+        .or_else(|| entry.get("title"))?
+        .as_str()?;
+    if !clean(heading, 140).eq_ignore_ascii_case(title)
+        || restricted(&data)
+        || restricted(&data["props"])
+        || restricted(props)
+        || restricted_article(entry)
+        || entry
+            .get("status")
+            .is_some_and(|status| status != "published")
+        || !(entry["isAccessibleForFree"] == true
+            || (entry["visibility"] == "public" && entry["status"] == "published"))
+    {
+        return None;
+    }
+    let raw = entry
+        .get("articleBody")
+        .or_else(|| entry.get("body"))?
+        .as_str()?;
+    plain_body(title, raw)
+}
+
+fn plain_body(title: &str, raw: &str) -> Option<String> {
+    if raw.contains('<') {
+        return None;
+    }
+    let body = clean(raw, LIMIT);
+    if wall(&body) || body.eq_ignore_ascii_case(title) {
+        return None;
+    }
+    compose(title, &body)
+}
+
+fn compose(title: &str, body: &str) -> Option<String> {
+    // Deduplicate only inside the best candidate. A repeated mobile teaser
+    // outside it must not remove the actual first paragraph from an article.
+    let mut seen = HashSet::new();
+    let lines = body.lines().filter(|line| seen.insert(*line));
+    let text: String = lines
+        .flat_map(|line| line.chars().chain(['\n']))
+        .take(LIMIT.saturating_sub(title.chars().count() + 1))
+        .collect();
+    if text
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(24)
+        .count()
+        < 24
+    {
+        return None;
+    }
+    Some(format!("{title}\n{}", text.trim_end()))
+}
+
+pub fn extract(html: &Html, title: &str, schema: Option<&Value>) -> Option<String> {
+    if wall(title) || schema.is_some_and(restricted_article) {
+        return None;
+    }
+    if let Some(body) = visible_prose(html, title, &HashSet::new()).ok()? {
+        return Some(body);
+    }
+    let segments = completed_segments(html);
+    if !segments.is_empty()
+        && let Some(body) = visible_prose(html, title, &segments).ok()?
+    {
+        return Some(body);
+    }
+    if let Some(item) = schema
+        && item["isAccessibleForFree"] == true
+        && item
+            .get("headline")
+            .or_else(|| item.get("name"))
+            .and_then(Value::as_str)
+            .is_none_or(|h| clean(h, 140).eq_ignore_ascii_case(title))
+        && let Some(body) = item["articleBody"]
+            .as_str()
+            .and_then(|s| plain_body(title, s))
+    {
+        return Some(body);
+    }
+    next_article(html, title)
+}
+
+fn gate_marker(el: ElementRef<'_>) -> bool {
+    if el.value().name() == "h1" && gated(&snippet(el).to_ascii_lowercase()) {
+        return true;
+    }
+    let marker = |s: &str| {
+        matches!(
+            s,
+            "paywall" | "login-wall" | "paywall-wrapper" | "challenge-form" | "captcha-form"
+        )
+    };
+    (el.attr("id").is_some_and(marker)
+        || el
+            .attr("class")
+            .is_some_and(|s| s.split_ascii_whitespace().any(marker)))
+        && !hidden(el, false)
+}
+
+fn visible_prose(
+    html: &Html,
+    title: &str,
+    segments: &HashSet<String>,
+) -> Result<Option<String>, AccessGate> {
     let mut prose = Prose::default();
     let mut best = (0, 0);
     let mut range = 0..0;
@@ -289,9 +523,9 @@ fn visible_prose(html: &Html, title: &str, segments: &HashSet<String>) -> Option
     while let Some((children, link, _, _)) = stack.last_mut() {
         let in_link = *link;
         let Some(node) = children.next() else {
-            let (_, _, block, section) = stack.pop()?;
+            let (_, _, block, section) = stack.pop().unwrap();
             if block {
-                prose.flush(title)
+                prose.flush(title)?;
             }
             if let Some((rank, start, score)) = section {
                 let weight = prose.score - score;
@@ -308,6 +542,9 @@ fn visible_prose(html: &Html, title: &str, segments: &HashSet<String>) -> Option
                 prose.plain += text.chars().filter(|ch| ch.is_alphanumeric()).count();
             }
         } else if let Some(el) = ElementRef::wrap(node) {
+            if gate_marker(el) {
+                return Err(AccessGate);
+            }
             let completed =
                 el.value().name() == "div" && el.attr("id").is_some_and(|id| segments.contains(id));
             if stack.len() >= MAX_DEPTH || el.value().name() == "h1" || excluded(el, completed) {
@@ -335,20 +572,11 @@ fn visible_prose(html: &Html, title: &str, segments: &HashSet<String>) -> Option
                         | "figcaption"
                 );
             if block {
-                prose.flush(title)
+                prose.flush(title)?;
             }
             let section = (rank > 0).then_some((rank, prose.text.len(), prose.score));
             stack.push((el.children(), in_link || tag == "a", block, section));
         }
     }
-    if range.is_empty() {
-        return None;
-    }
-    let text: String = title
-        .chars()
-        .chain(['\n'])
-        .chain(prose.text[range].chars())
-        .take(LIMIT)
-        .collect();
-    Some(text.trim_end().to_owned())
+    Ok(compose(title, &prose.text[range]))
 }

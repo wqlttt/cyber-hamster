@@ -94,7 +94,7 @@ export class ChromeSetup {
     this.show(`<section class="settings chrome-panel">${heading('浏览器插件', 'settings')}${intro}
       ${connection(status)}
       ${instructions(status, this.updated)}
-      <p class="privacy">${icon('LockKeyhole', 16)}阅读计时默认关闭。插件仅在本机与仓鼠通信，可查看和修改当前网址的标签与笔记。</p>
+      <p class="privacy">${icon('LockKeyhole', 16)}插件通过本机连接查询和编辑收藏。仅在你主动发送时提取正文，预览确认后才会发给 AI。</p>
       <p class="footnote">请保持仓鼠运行。断开后仍可单独计时，已保存的阅读记录会保留。</p>
       <details class="chrome-other"${this.edge ? ' open' : ''}><summary>其他浏览器</summary>
         <div class="option"><strong>Edge</strong><button class="secondary" data-action="chrome-toggle" data-browser="edge" data-connected="${this.edge}">${edgeLabel}</button></div>

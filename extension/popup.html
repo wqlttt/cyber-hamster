@@ -46,6 +46,10 @@
         </button>
         <button id="bookmark-edit" hidden>编辑收藏</button>
       </div>
+      <div id="bookmark-article" hidden>
+        <div><strong>仓鼠正在等待当前页正文</strong><p>仅发到本机，确认后才交给 AI。</p></div>
+        <button id="bookmark-send" class="primary">发送正文到仓鼠</button>
+      </div>
       <div id="bookmark-status" role="status" hidden></div>
       <form id="bookmark-form" autocomplete="off" hidden>
         <label for="bookmark-tags">标签 <small>用逗号分隔，最多 24 个</small></label>
@@ -72,7 +76,7 @@
         <h2>找回读过的网页和论文</h2>
         <p>只为前台网页和在线 PDF 计时。<span id="threshold"></span>，切换到其他应用或锁屏时也会暂停。</p>
         <p>标题、网址和阅读记录仅保存在本机。跳过无痕窗口，只有你选中的页面才会导入仓鼠。</p>
-        <p id="chrome-guide" hidden>刷新已打开的普通网页即可看到小仓鼠。暂停计时也可以收藏，连接状态可在右上角的设置中查看。</p>
+        <p id="chrome-guide" hidden>打开面板会在本机查询当前网址的收藏状态，暂停计时也可用。仅当你点「发送正文到仓鼠」才会提取正文。</p>
         <button id="start" class="primary">开始记录</button>
       </div>
     </section>

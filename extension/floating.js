@@ -220,8 +220,68 @@
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) void syncSettings()
   })
-  chrome.runtime.onMessage.addListener((message, sender) => {
+  // Called only on an explicit click in the extension panel. Never serialize
+  // the document, form values, scripts or frames. Bound work on large feeds.
+  function readArticle() {
+    if (!document.body || /^(?:登录|用户登录|安全验证|人机验证|访问受限|sign in|log in|just a moment|access denied)/i.test(document.title.trim())) return ''
+    const visible = element => element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+    if (!visible(document.body) || document.body.isContentEditable ||
+        Array.from(document.querySelectorAll('[aria-modal=true],dialog[open],input[type=password]')).some(visible)) return ''
+    const ignore = 'script,style,noscript,template,iframe,object,embed,svg,canvas,nav,aside,footer,dialog,form,input,textarea,select,button,' +
+      '[contenteditable],[role=textbox],[role=navigation],[role=menu],[role=dialog],[role=banner],[role=complementary],[hidden],[inert],[aria-hidden=true]'
+    const noise = /(?:^|[ _-])(?:ad|ads|advertisement|comments?|replies|sidebar|related|recommendations?|social|share|cookie|login|paywall|sr-only)(?:$|[ _-])/i
+    let visited = 0, remaining = 96000
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, node => {
+      if (++visited > 12000 || node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT
+      if (node.matches(ignore) || node.isContentEditable || noise.test(node.id + ' ' + node.className)) return NodeFilter.FILTER_REJECT
+      const style = getComputedStyle(node)
+      if (style.display !== 'contents') {
+        if (!visible(node) || style.fontSize === '0px' || style.contentVisibility === 'hidden' ||
+            style.clipPath !== 'none' || style.clip !== 'auto') return NodeFilter.FILTER_REJECT
+        const rect = node.getBoundingClientRect()
+        if (rect.right + scrollX < 0 || rect.bottom + scrollY < 0 ||
+            (!rect.height && style.overflowY === 'hidden') || (!rect.width && style.overflowX === 'hidden')) return NodeFilter.FILTER_REJECT
+      }
+      return NodeFilter.FILTER_SKIP
+    })
+    const sections = new Map()
+    for (let node; remaining > 0 && (node = walker.nextNode()) && visited <= 12000;) {
+      const el = node.parentElement
+      const raw = node.data.slice(0, Math.min(remaining, 24000))
+      remaining -= raw.length
+      const text = raw.replace(/\s+/gu, ' ')
+      if (!text.trim()) continue
+      const block = el.closest('p,h1,h2,h3,h4,li,pre,div,blockquote,section')
+      const section = el.closest('article,[itemprop~=articleBody]') || el.closest('main,[role=main]') || document.body
+      if (section === document.body && !el.closest('p,blockquote,pre')) continue
+      const part = sections.get(section) || { text: '' }
+      if (part.block !== block) part.text += '\n'
+      part.block = block
+      part.text += text
+      sections.set(section, part)
+      if (part.text.length >= 24000) break
+    }
+    // Prefer a single article over surrounding page chrome or unrelated posts.
+    let best = '', rank = 0
+    for (const [section, part] of sections) {
+      const text = part.text.trim()
+      const priority = section.matches('article,[itemprop~=articleBody]') ? 3 : section === document.body ? 1 : 2
+      if (text.length >= 100 && (priority > rank || (priority === rank && text.length > best.length))) {
+        rank = priority
+        best = text
+      }
+    }
+    if (/请先登录|登录后(?:查看|阅读)|验证您是人类|订阅后(?:查看|阅读)|sign in to (?:read|continue)|verify you are human/i.test(best.slice(0, 600))) return ''
+    return Array.from(best).slice(0, 12000).join('')
+  }
+  chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return
+    if (message.type === 'read-article') {
+      if (sender.url?.split('#')[0] !== chrome.runtime.getURL('popup.html') ||
+          self !== top || document.hidden || message.url !== location.href) return
+      reply({ url: location.href, text: readArticle() })
+      return
+    }
     if (message.type === 'floating-toggle') {
       revision++
       clearTimeout(retryTimer)

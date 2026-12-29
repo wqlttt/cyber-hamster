@@ -28,6 +28,7 @@ bundle!(
     "bookmark-panel.js",
     "bookmarks.js",
     "chrome-connection.js",
+    "chrome-article.js",
     "floating.js",
     "hover.js",
     "icons/128.png",
@@ -221,7 +222,14 @@ fn destination(store_id: Option<&str>) -> Result<String, String> {
 }
 
 pub(super) fn open_chrome(store_id: Option<&str>) -> Result<(), String> {
-    let url = destination(store_id)?;
+    launch(&destination(store_id)?)
+}
+
+pub(super) fn open_bookmark(url: &str) -> Result<(), String> {
+    launch(&hamster_extract::identify(url)?.url)
+}
+
+fn launch(url: &str) -> Result<(), String> {
     let mut child = Command::new(executable().ok_or(MANUAL)?)
         .arg(url)
         .stdin(Stdio::null())

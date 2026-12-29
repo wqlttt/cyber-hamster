@@ -72,32 +72,50 @@ async fn smart_prefers_one_text_request_and_never_attaches_the_url() {
 }
 
 #[tokio::test]
-async fn smart_tries_the_reader_before_a_labelled_intro() {
-    for success in [false, true] {
-        let (mut p, socket) = relay();
-        p.mode = "smart".into();
-        let handle = thread::spawn(move || {
-            if success {
-                respond(
-                    &socket,
-                    200,
-                    json!({"stop_reason":"end_turn","content":[fetched(ARTICLE),{"type":"text","text":"读取成功。"}]}),
-                );
-            } else {
-                respond(&socket, 422, json!({"error":"unsupported web_fetch"}));
-                let second = respond(&socket, 200, done("网站介绍。")).1;
-                assert!(
-                    second.to_string().contains("网站标题和简介")
-                        && second.to_string().contains("设计工具")
-                );
-                assert!(second.get("tools").is_none() && !second.to_string().contains(ARTICLE));
-            }
-        });
-        let r = summarize_page(&p, KEY, ARTICLE, || Ok(()), async { only_intro() })
+async fn smart_uses_only_a_labelled_intro_without_a_reader_or_url() {
+    let (mut p, handle) = gateway(200, done("网站介绍。"));
+    p.mode = "smart".into();
+    let summary = summarize_page(&p, KEY, ARTICLE, || Ok(()), async { only_intro() })
+        .await
+        .unwrap();
+    assert_eq!(summary.source, "intro");
+    let request = handle.join().unwrap().1;
+    assert!(
+        request.to_string().contains("网站标题和简介") && request.to_string().contains("设计工具")
+    );
+    assert!(request.get("tools").is_none() && !request.to_string().contains(ARTICLE));
+}
+
+#[tokio::test]
+async fn missing_local_text_does_not_contact_a_server() {
+    let (mut p, socket) = relay();
+    socket.set_nonblocking(true).unwrap();
+    for mode in ["smart", "text"] {
+        p.mode = mode.into();
+        let err = summarize_page(&p, KEY, ARTICLE, || Ok(()), async { LocalPage::default() })
+            .await
+            .unwrap_err();
+        assert!(String::from(err).contains("没有提取到正文"));
+        assert!(matches!(socket.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    }
+}
+
+#[tokio::test]
+async fn cache_and_chrome_summaries_send_only_provided_text() {
+    for source in ["cache", "chrome"] {
+        let (mut p, handle) = gateway(200, done("总结内容。"));
+        p.mode = "text".into();
+        let page = LocalPage {
+            source: Some(source),
+            ..local_copy()
+        };
+        let r = summarize_page(&p, KEY, ARTICLE, || Ok(()), async { page })
             .await
             .unwrap();
-        assert_eq!(r.source, if success { "server" } else { "intro" });
-        handle.join().unwrap();
+        assert_eq!(r.source, source);
+        let request = handle.join().unwrap().1;
+        assert!(request.to_string().contains("测试正文"));
+        assert!(!request.to_string().contains(ARTICLE) && request.get("tools").is_none());
     }
 }
 
@@ -106,44 +124,33 @@ async fn smart_tries_the_reader_before_a_labelled_intro() {
 #[tokio::test]
 async fn client_reader_uses_exact_target_and_id_on_json_and_sse() {
     for stream in [false, true] {
-        for smart in [false, true] {
-            let (mut p, socket) = relay();
-            p.stream = stream;
-            if smart {
-                p.mode = "smart".into();
+        let (mut p, socket) = relay();
+        p.stream = stream;
+        let handle = thread::spawn(move || {
+            let mut reply = request_tool(tool("web_fetch", json!({"url":ARTICLE})));
+            if stream {
+                reply["content"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, json!({"type":"text","text":"正在读取"}));
             }
-            let handle = thread::spawn(move || {
-                let mut reply = request_tool(tool("web_fetch", json!({"url":ARTICLE})));
-                if stream {
-                    reply["content"]
-                        .as_array_mut()
-                        .unwrap()
-                        .insert(0, json!({"type":"text","text":"正在读取"}));
-                }
-                let first = respond_with(&socket, 200, |_| wire(stream, reply)).1;
-                let second = respond_with(&socket, 200, |_| wire(stream, done("设计资源导航。"))).1;
-                assert_eq!(first["stream"], stream);
-                assert_eq!(second["stream"], stream);
-                assert_eq!(first["messages"][0], second["messages"][0]);
-                let result = &second["messages"][2]["content"][0];
-                assert_eq!(result["type"], "tool_result");
-                assert_eq!(result["tool_use_id"], "tc1");
-                assert!(result["content"].as_str().unwrap().contains(if smart {
-                    "网站标题和简介"
-                } else {
-                    "测试正文"
-                }));
-                assert!(!second.to_string().contains(KEY));
-            });
-            let r = summarize_page(&p, KEY, ARTICLE, || Ok(()), async {
-                if smart { only_intro() } else { local_copy() }
-            })
+            let first = respond_with(&socket, 200, |_| wire(stream, reply)).1;
+            let second = respond_with(&socket, 200, |_| wire(stream, done("设计资源导航。"))).1;
+            assert_eq!(first["stream"], stream);
+            assert_eq!(second["stream"], stream);
+            assert_eq!(first["messages"][0], second["messages"][0]);
+            let result = &second["messages"][2]["content"][0];
+            assert_eq!(result["type"], "tool_result");
+            assert_eq!(result["tool_use_id"], "tc1");
+            assert!(result["content"].as_str().unwrap().contains("测试正文"));
+            assert!(!second.to_string().contains(KEY));
+        });
+        let r = summarize_page(&p, KEY, ARTICLE, || Ok(()), async { local_copy() })
             .await
             .unwrap();
-            assert_eq!(r.text, "设计资源导航。");
-            assert_eq!(r.source, if smart { "intro" } else { "client" });
-            handle.join().unwrap();
-        }
+        assert_eq!(r.text, "设计资源导航。");
+        assert_eq!(r.source, "client");
+        handle.join().unwrap();
     }
 }
 
@@ -194,10 +201,13 @@ async fn requires_permission_and_never_loops_or_retries_authentication() {
     assert!(String::from(e).contains("工具调用未完成"));
     h.join().unwrap();
     let (mut p, h) = gateway(401, json!({}));
-    p.mode = "smart".into();
-    let e = summarize_page(&p, KEY, ARTICLE, || Ok(()), async { only_intro() })
-        .await
-        .unwrap_err();
+    p.mode = "web_fetch".into();
+    p.fallback = true;
+    let e = summarize_page(&p, KEY, ARTICLE, || Ok(()), async {
+        panic!("no auth fallback")
+    })
+    .await
+    .unwrap_err();
     assert!(matches!(e, Failure::Stop(_)));
     h.join().unwrap();
 }

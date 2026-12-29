@@ -135,6 +135,7 @@ pub struct Job {
     automatic: bool,
     allow_video: bool,
     text_once: bool,
+    refresh: bool,
 }
 impl Job {
     pub fn needs_text(&self) -> bool {
@@ -166,6 +167,7 @@ fn selected(settings: Settings, automatic: bool) -> Option<Job> {
         automatic,
         allow_video: !automatic || settings.auto_video,
         text_once: false,
+        refresh: false,
     })
 }
 
@@ -183,6 +185,46 @@ pub fn new_bookmark(app: &AppHandle, item: &Bookmark, page: &Task) -> Option<(Jo
     Some((job, task))
 }
 
+// Only the trusted desktop preview can authorize sending a Chrome excerpt.
+// Native messaging can deliver a preview, never start a model request.
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ReadOption {
+    Refresh,
+    Chrome { url: String, text: String },
+}
+
+impl Job {
+    fn manual_input(
+        &mut self,
+        item: &Bookmark,
+        input: Option<ReadOption>,
+    ) -> Result<Option<LocalPage>> {
+        if input.is_some() && item.data.video.is_some() {
+            return Err("视频请使用文案总结".into());
+        }
+        match input {
+            Some(ReadOption::Refresh) => {
+                self.refresh = true;
+                self.text_once = true;
+                Ok(None)
+            }
+            Some(ReadOption::Chrome { url, text }) => {
+                if item.data.url != url || text.trim().is_empty() || text.chars().count() > 12_000 {
+                    return Err("网页或正文已变化，请重新读取".into());
+                }
+                self.text_once = true;
+                Ok(Some(LocalPage {
+                    body: Some(text),
+                    source: Some("chrome"),
+                    ..Default::default()
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn summarize_link(
     app: AppHandle,
@@ -190,6 +232,7 @@ pub async fn summarize_link(
     id: i64,
     profile_id: String,
     text_once: Option<bool>,
+    input: Option<ReadOption>,
     wait: Option<bool>,
 ) -> Result<()> {
     main_only(&window)?;
@@ -203,12 +246,13 @@ pub async fn summarize_link(
         return Err("请先开启联网解析".into());
     }
     let item = db.get(id)?;
+    let extracted = job.manual_input(&item, input)?;
     let task = db.begin_summary(id, None)?;
     notify(&app, id);
     if wait.unwrap_or(false) {
-        return summarize(app, item.data.url, job, task, None).await;
+        return summarize(app, item.data.url, job, task, extracted).await;
     }
-    enqueue(app, item.data.url, job, task, None);
+    enqueue(app, item.data.url, job, task, extracted);
     Ok(())
 }
 
@@ -226,7 +270,7 @@ fn check(app: &AppHandle, task: &Task, job: &Job) -> Result<()> {
 }
 
 // Share the single metadata read between the bookmark and an automatic summary.
-// Do not persist the full article or silently replace errors with empty text.
+// Cache only bounded, extracted text when explicitly enabled.
 pub async fn read_page(url: &str) -> (Option<hamster_extract::Metadata>, LocalPage) {
     match hamster_extract::enrich_with_text(url).await {
         Ok((meta, body)) => {
@@ -236,7 +280,7 @@ pub async fn read_page(url: &str) -> (Option<hamster_extract::Metadata>, LocalPa
                 LocalPage {
                     body,
                     intro,
-                    issue: None,
+                    ..Default::default()
                 },
             )
         }
@@ -248,6 +292,39 @@ pub async fn read_page(url: &str) -> (Option<hamster_extract::Metadata>, LocalPa
             },
         ),
     }
+}
+
+// Resolve input lazily: a link-only model must not trigger a local download.
+// Pre-supplied text includes automatic summaries and approved Chrome previews.
+// Neither is a second opportunity to populate a cache the user just cleared.
+async fn summary_page(
+    db: &Library,
+    task: &Task,
+    url: &str,
+    extracted: Option<LocalPage>,
+    refresh: bool,
+    read: impl Future<Output = LocalPage>,
+) -> LocalPage {
+    if let Some(page) = extracted {
+        return page;
+    }
+    if task.cache_epoch.is_some()
+        && !refresh
+        && let Some(body) = db.cached_text(task, url)
+    {
+        return LocalPage {
+            body: Some(body),
+            source: Some("cache"),
+            ..Default::default()
+        };
+    }
+    let page = read.await;
+    if task.cache_epoch.is_some()
+        && let Some(body) = page.body.as_deref()
+    {
+        db.cache_text(task, url, body);
+    }
+    page
 }
 
 async fn run(
@@ -296,12 +373,16 @@ async fn run(
     if job.text_once {
         provider.mode = "text".into();
     }
-    messages::summarize_page(&provider, &key, url, || check(app, task, job), async {
-        match extracted {
-            Some(page) => page,
-            None => read_page(url).await.1,
-        }
-    })
+    let db = app.state::<Library>();
+    messages::summarize_page(
+        &provider,
+        &key,
+        url,
+        || check(app, task, job),
+        summary_page(&db, task, url, extracted, job.refresh, async {
+            read_page(url).await.1
+        }),
+    )
     .await
 }
 
@@ -449,6 +530,70 @@ mod tests {
             auto_video: false,
             organize: false,
         }
+    }
+
+    #[tokio::test]
+    async fn reuse_avoids_download_and_chrome_never_replaces_the_cache() {
+        let db = Library::open(std::path::Path::new(":memory:")).unwrap();
+        db.cache_settings(Some(true), false).unwrap();
+        let item = db
+            .add(
+                hamster_extract::identify("https://example.org/paper").unwrap(),
+                false,
+            )
+            .unwrap()
+            .item;
+        let url = &item.data.url;
+        let task = db.begin_summary(item.id, None).unwrap();
+        let read = |s: &str| LocalPage {
+            body: Some(s.to_string()),
+            ..Default::default()
+        };
+        let body = summary_page(&db, &task, url, None, false, async { read("原版") }).await;
+        assert_eq!(body.body.as_deref(), Some("原版"));
+        let cached = summary_page(&db, &task, url, None, false, async {
+            panic!("cache hit must skip HTTP")
+        })
+        .await;
+        assert_eq!(cached.source, Some("cache"));
+        let mut job = selected(settings(), false).unwrap();
+        let preview = job
+            .manual_input(
+                &item,
+                Some(ReadOption::Chrome {
+                    url: url.clone(),
+                    text: "临时预览".into(),
+                }),
+            )
+            .unwrap();
+        assert!(job.text_once);
+        let from_chrome = summary_page(&db, &task, url, preview, false, async {
+            panic!("already read")
+        })
+        .await;
+        assert_eq!(from_chrome.source, Some("chrome"));
+        assert_eq!(from_chrome.body.as_deref(), Some("临时预览"));
+        assert!(
+            job.manual_input(
+                &item,
+                Some(ReadOption::Chrome {
+                    url: "https://other.example/".into(),
+                    text: "错页".into()
+                })
+            )
+            .is_err()
+        );
+        let no_article =
+            summary_page(&db, &task, url, None, true, async { LocalPage::default() }).await;
+        assert!(no_article.body.is_none());
+        assert_eq!(db.cached_text(&task, url).as_deref(), Some("原版"));
+        summary_page(&db, &task, url, None, true, async { read("新版本") }).await;
+        assert_eq!(db.cached_text(&task, url).as_deref(), Some("新版本"));
+        let auto = summary_page(&db, &task, url, Some(read("本次解析")), false, async {
+            panic!("duplicate HTTP")
+        })
+        .await;
+        assert_eq!(auto.body.as_deref(), Some("本次解析"));
     }
 
     #[test]

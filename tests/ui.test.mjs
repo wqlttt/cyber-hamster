@@ -30,6 +30,7 @@ async function boot(t, options = {}) {
     ({
       count = 1,
       chromeInfo = {},
+      readingMode = 'web_fetch',
       folders = [],
       existingKey = false,
       platform = 'Win32',
@@ -53,7 +54,7 @@ async function boot(t, options = {}) {
         path: '/v1/messages',
         base_url: 'https://api.example.com',
         auth: 'api_key',
-        mode: 'web_fetch',
+        mode: readingMode,
         prompt: '',
         needs_key: needsKey,
         use_keychain: existingKey,
@@ -93,12 +94,14 @@ async function boot(t, options = {}) {
       const progress = (payload) => handlers['update-progress']({ event: 'update-progress', payload })
       const imported = (payload) => handlers['reading-imported']({ event: 'reading-imported', payload })
       const connections = { chrome: chromeInfo.registered || false, edge: false }
-      const local = { version: '0.3.1', path: '/test/ReadingExtension', state: chromeInfo.state || 'available' }
+      const local = { version: '0.4.0', path: '/test/ReadingExtension', state: chromeInfo.state || 'available' }
       const verify = (version) => {
         chromeInfo.verified = { version, time: 1700000000 }
         handlers['chrome-verified']({ payload: chromeInfo.verified })
       }
-      window.fixture = { rows, calls, emit, make, folders, removed, backups, progress, imported, verify }
+      const cache = { enabled: false, bytes: 0, count: 0, limit: 200 * 1024 * 1024 }
+      const article = payload => handlers['chrome-article']({ payload })
+      window.fixture = { rows, calls, emit, make, folders, removed, backups, progress, imported, verify, cache, article }
       window.__TAURI_INTERNALS__ = {
         transformCallback(fn) {
           return callbacks.push(fn) - 1
@@ -204,6 +207,12 @@ async function boot(t, options = {}) {
               return structuredClone(settings)
             case 'preferences':
               return { online, monitor: true }
+            case 'chrome_article':
+              return args.action.type === 'begin' ? 'once' : null
+            case 'article_cache':
+              if (args.enabled !== undefined) cache.enabled = args.enabled
+              if (!cache.enabled || args.clear) cache.count = cache.bytes = 0
+              return { ...cache }
             case 'chrome_setup':
               if (['prepare', 'install', 'update'].includes(args.action)) {
                 connections.chrome = true
@@ -513,7 +522,7 @@ test('smart profiles disclose inputs, retain the response format and verify both
   await page.click('[data-action="configure-ai"]')
   await page.click('[data-action="ai-new"]')
   assert.equal(await page.isChecked('[name="mode"][value="smart"]'), true)
-  assert.match(await page.textContent('#read-help'), /网址.*网站简介/)
+  assert.match(await page.textContent('#read-help'), /不另附网址.*网站简介.*最多一次模型请求/)
   assert.equal(await page.isVisible('.fallback-option'), false)
   await page.fill('[name="base_url"]', 'https://test.example')
   await page.fill('[name="key"]', 'test-only')
@@ -675,6 +684,90 @@ const uiCalls = (p, cmd) =>
   p.evaluate((command) => fixture.calls.filter((c) => c.cmd === command).map((c) => c.args), cmd)
 
 const release = { version: '0.7.0', notes: '改善搜索。\n<img src=x onerror=alert(1)>' }
+test('article cache is opt-in, reports compressed usage and confirms both kinds of clearing', async (t) => {
+  const p = await boot(t)
+  await act(p,'settings')
+  await act(p,'article-cache')
+  const toggle = p.getByRole('switch',{name:'在本机缓存正文'})
+  assert.equal(await toggle.getAttribute('aria-checked'),'false')
+  await toggle.click()
+  assert.equal(await toggle.getAttribute('aria-checked'),'true')
+  await p.evaluate(() => Object.assign(fixture.cache,{bytes:20480,count:5}))
+  await p.locator('.article-cache [data-action=settings]').click()
+  await act(p,'article-cache')
+  assert.match(await p.textContent('.cache-usage'), /5 篇网页.*20 KiB \/ 200 MiB/s)
+  await act(p,'article-cache-clear')
+  await p.getByText('取消',{exact:true}).click()
+  assert.equal(await p.evaluate(()=>fixture.cache.count),5)
+  await act(p,'article-cache-clear')
+  await act(p,'article-cache-clear-confirmed')
+  assert.equal(await toggle.getAttribute('aria-checked'),'true')
+  assert.equal(await p.evaluate(()=>fixture.cache.count),0)
+  await toggle.click()
+  assert.equal(await p.evaluate(()=>fixture.cache.enabled),true)
+  await act(p,'article-cache-disable-confirmed')
+  assert.equal(await toggle.getAttribute('aria-checked'),'false')
+})
+
+test('fresh local summary bypasses cached text on demand and labels cache results', async (t) => {
+  const p = await boot(t, { readingMode:'smart' })
+  await p.evaluate(() => {
+    Object.assign(fixture.rows.get(1),{ summary:'之前的摘要', summary_source:'cache' })
+    fixture.emit(1)
+  })
+  await p.getByText('之前的摘要').waitFor()
+  await p.click('article .hit')
+  assert.equal(await p.textContent('.summary-source'),'缓存正文')
+  await act(p,'summarize-fresh')
+  assert.deepEqual(await uiCalls(p,'summarize_link'),[{id:1,profileId:'p',input:{type:'refresh'}}])
+})
+
+test('browser text stays in a desktop preview until the user confirms the edited text', async (t) => {
+  const p = await boot(t,{chromeInfo:{registered:true}})
+  await p.setViewportSize({width:780,height:560})
+  await p.click('article .hit')
+  await act(p,'article-begin')
+  await act(p,'article-open')
+  assert.deepEqual(await uiCalls(p,'chrome_article'),[{action:{type:'begin',id:1}},{action:{type:'open',ticket:'once'}}])
+  await p.evaluate(()=>{
+    fixture.article({id:2,ticket:'once',text:'其他收藏'})
+    fixture.article({id:1,ticket:'invalid',text:'过期内容'})
+  })
+  assert.equal(await p.locator('.article-preview').count(),0)
+  const prose = '</textarea><img src=x onerror=alert(1)> 隐私段落 ' + '可读的正文。'.repeat(80)
+  await p.evaluate((text)=>fixture.article({id:1,ticket:'once',text}),prose)
+  const input = p.getByRole('textbox',{name:'预览并编辑正文'})
+  assert.equal(await input.inputValue(),prose)
+  assert.equal(await p.locator('.article-preview img').count(),0)
+  assert.match(await p.textContent('.article-target'),/示例服务.*api.example.com/s)
+  assert.ok(await p.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth))
+  assert.deepEqual(await uiCalls(p,'summarize_link'),[])
+  const confirm = p.getByRole('button',{name:'确认并总结'})
+  await input.fill(' ')
+  assert.ok(await confirm.isDisabled())
+  await input.fill('只发送这段')
+  await confirm.click()
+  assert.deepEqual(await uiCalls(p,'summarize_link'),[{id:1,profileId:'p',input:{type:'chrome',url:'https://example.com/1',text:'只发送这段'}}])
+  await p.locator('.summary-error').waitFor()
+  assert.equal(await input.count(),0)
+})
+
+test('cancelled or disconnected Chrome cannot deliver a preview or call a model', async (t)=>{
+  const p=await boot(t,{chromeInfo:{registered:true}})
+  await p.click('article .hit')
+  await act(p,'article-begin')
+  await p.getByText('取消',{exact:true}).click()
+  await p.evaluate(()=>fixture.article({id:1,ticket:'once',text:'不应出现'}))
+  assert.equal(await p.locator('.article-preview').count(),0)
+  assert.deepEqual((await uiCalls(p,'chrome_article')).at(-1),{action:{type:'cancel',ticket:'once'}})
+  assert.deepEqual(await uiCalls(p,'summarize_link'),[])
+  const other=await boot(t)
+  await other.click('article .hit')
+  await act(other,'article-begin')
+  await other.locator('.article-wait [data-action=browsers]').waitFor()
+  assert.deepEqual(await uiCalls(other,'chrome_article'),[])
+})
+
 test('Chrome and Edge are opt-in independently and imports refresh the library', async (t) => {
   const p = await boot(t, { count: 0 })
   await act(p, 'settings')

@@ -179,7 +179,7 @@ function preview(form: HTMLFormElement, existing?: Profile) {
   const fallback = form.querySelector<HTMLInputElement>('[name="fallback"]')!.checked
   form.querySelector<HTMLElement>('.fallback-option')!.hidden = mode !== 'web_fetch'
   form.querySelector<HTMLElement>('#read-help')!.textContent =
-    disclosure({ mode, fallback }) + (mode === 'smart' ? '最多两次请求，可能计费。' : '')
+    disclosure({ mode, fallback }) + (mode === 'smart' ? '最多一次模型请求。' : '')
 }
 
 export class AIConfig {

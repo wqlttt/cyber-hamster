@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "赛博仓鼠 · 阅读记录",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "点小仓鼠查看阅读记录、收藏当前页，或悬停链接快速收藏。可与本机赛博仓鼠同步标签和笔记。",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5NSv94ie2sCYMbZhbomwU7zn3ny6Bry8FyH9KHexjuoKuQouP4R8QDOak0xACLkiaHYOWAnPQZAKB71qRETjvCKNSqzREhHcuBdaUXwGDoFZTXU16FJjMcHLEIxCZdzoHFK6BfibU8UfOLFIb8GwfL4BVS4Z18z9GJ45zsoPU8iGV0eq9vsPbitzKFwbIfcjizbi170bvl//zCaSEwVLGCwJZ5I34Ld8EG7KrLD7Ndp7wdXNcUNNuwiDJ3zOXivFpkqTjvly1fmkFMIGhcuPyEGe7v+otfvntDg5aIJlm6GXoSzwU5TqkNu3ifnCBDYF3/Q2CmOHS1BW43zkfdWxBwIDAQAB",

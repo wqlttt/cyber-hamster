@@ -367,6 +367,8 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
     item.summary_source &&
     {
       local: '本机正文',
+      cache: '缓存正文',
+      chrome: 'Chrome 正文',
       client: '应用代读',
       server: '模型读链接',
       intro: '根据网站简介',
@@ -406,6 +408,13 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
     !item.video &&
     ready &&
     profile.mode === 'web_fetch'
+  const pdf = /\.pdf(?:[?#]|$)/i.test(item.url)
+  const options = ready && !item.summarizing && !item.video && !profile.needs_key && !pdf
+    ? `<div class="article-options">
+        ${profile.mode !== 'web_fetch' ? `<button data-action="summarize-fresh" title="跳过缓存，重新下载原网页。仅将提取到的正文发送给当前模型">${icon('RefreshCw', 13)}读取最新正文并总结</button>` : ''}
+        <button data-action="article-begin">${icon('Globe2', 13)}从 Chrome 读取</button>
+      </div>`
+    : ''
   return `<div class="summary-block">
     <div class="summary-bar">${icon('Sparkles', 16)}<strong>${item.video ? '文案总结' : '一句话总结'}</strong>
     ${source ? `<small class="summary-source">${esc(source)}</small>` : ''}
@@ -421,6 +430,7 @@ function summary(item: Entry, prefs: Preferences, profile?: Profile) {
           ? `<small>${hint}</small>`
           : ''
     }
+    ${options}
   </div>`
 }
 export function detail(item: Entry, prefs: Preferences, profile?: Profile, folder?: string) {
@@ -497,6 +507,8 @@ export function settings(prefs: Preferences, profile?: Profile) {
      ${switcher('monitor', prefs.monitor, '剪贴板提醒')}</div>
    <div class="option"><div><strong>联网解析</strong><p>收藏后访问原网页和预览图，提取标题、描述与标签。关闭后只在本机按网址分类。</p></div>
      ${switcher('online', prefs.online, '联网解析')}</div>
+   <div class="option"><div><strong>正文缓存</strong><p>可选保留本机提取的正文，减少重复下载。默认关闭。</p></div>
+    <button class="secondary" data-action="article-cache">管理缓存${icon('ChevronRight', 14)}</button></div>
    <div class="option"><div><strong>AI 配置</strong><p>${profile ? `当前服务为「${esc(profile.name)}」，使用 ${esc(profile.model)}。` : '添加 Messages 接口，为收藏生成一句话总结。'}</p></div>
    <button class="secondary" data-action="configure-ai">管理服务${icon('ChevronRight', 14)}</button></div>
    <div class="option"><div><strong>收藏数据</strong><p>导入链接、检查重复或失效、管理回收站和本地备份。</p></div>

@@ -389,6 +389,9 @@ fn prose_recognizes_site_specific_containers_and_plain_pages() {
         r#"class="markdown-body""#,
         r#"id="js_content""#,
         r#"class="Post-RichTextContainer""#,
+        r#"class="theme-doc-markdown""#,
+        r#"class="wp-block-post-content""#,
+        r#"id="article-body""#,
         r#"id="article_content""#,
     ] {
         let source = format!(
@@ -409,6 +412,105 @@ fn prose_recognizes_site_specific_containers_and_plain_pages() {
     .unwrap();
     assert!(body.is_none());
     assert!(!serde_json::to_string(&metadata).unwrap().contains(content));
+}
+
+#[test]
+fn duplicate_mobile_blocks_and_editor_or_hidden_content_do_not_enter_prose() {
+    let lead = "研究团队在采集样本前，逐一检查了观测条件和仪器的校准记录。";
+    let source = format!(
+        r#"<title>实验记录</title>
+        <main><p>{lead}</p><article><div hidden><p>这是不能出现在网页描述和文章正文中的私人内容。</p></div>
+        <p>{lead}</p>
+        <div contenteditable>这里可能包含用户尚未发送的草稿。</div>
+        <p class="sr-only">这是被完全隐藏的辅助内容。</p>
+        <div style="opacity: 0;">这是不可见的文字。</div>
+        <div class="ad-box">这是与实验内容无关的广告。</div>
+        <details><p>这是尚未展开的面板。</p></details>
+        <section class="mobile"><p>{lead}</p></section>
+        <p>然后分别分析观测结果。</p></article></main>"#
+    );
+    assert_eq!(
+        extract_prose(&source),
+        Some(format!("实验记录\n{lead}\n然后分别分析观测结果。"))
+    );
+    let hidden_lead = source.replacen(&format!("<p>{lead}</p>"), "", 1);
+    let meta = parse_html("https://example.com/article", &hidden_lead).unwrap();
+    assert_eq!(meta.description, lead);
+    assert!(extract_prose("<title>首页</title><p>更多相关内容</p><p>更多相关内容</p><p>更多相关内容</p><p>更多相关内容</p>").is_none());
+}
+
+#[test]
+fn next_data_fallback_requires_the_public_articles_own_text_and_title() {
+    let body = "本实验研究了不同光照下植物叶片颜色与吸收光谱之间的关系。";
+    let script = r#"<script type="application/json" id="__NEXT_DATA__">
+        {"props":{"pageProps":{
+          "article":{"title":"观测实验","isAccessibleForFree":true,"articleBody":"BODY"},
+          "user":{"draft":"切勿收集用户草稿或账户信息。"},
+          "related":[{"articleBody":"切勿收集推荐内容或其他文章。"}]
+        }}}
+        </script>"#
+        .replace("BODY", body);
+    let title = "<title>观测实验</title>";
+    let page = format!("{title}{script}");
+    let expected = Some(format!("观测实验\n{body}"));
+    assert_eq!(extract_prose(&page), expected);
+    let post = page
+        .replace("\"article\"", "\"post\"")
+        .replace("articleBody", "body")
+        .replace(
+            "\"isAccessibleForFree\":true",
+            "\"visibility\":\"public\",\"status\":\"published\"",
+        );
+    assert_eq!(extract_prose(&post), expected);
+    let static_body = "这是从正常网页获得的可见文章，必须优先于网页脚本中内嵌的旧版本。";
+    assert_eq!(
+        extract_prose(&format!("{page}<article>{static_body}</article>")),
+        Some(format!("观测实验\n{static_body}"))
+    );
+    for blocked in [
+        page.replace("\"article\"", "\"recommendation\""),
+        page.replace("\"isAccessibleForFree\":true,", ""),
+        page.replace("true", "false"),
+        page.replace("true", "true,\"isPrivate\":true"),
+        page.replace("true", "true,\"status\":\"draft\""),
+        page.replace("true", "true,\"requiresLogin\":true"),
+        page.replace(title, "<title>其他页面</title>"),
+        page.replace("application/json", "text/javascript"),
+        page.replace("<script ", "<script src='other.js' "),
+        page.replace(body, "<p>不要解读未渲染的 HTML 或包含属性的隐藏标签。</p>"),
+        post.replace("public", "private"),
+        format!("{page}{script}"),
+        format!("{title}<aside>{script}</aside>"),
+        format!("{title}<div hidden>{script}</div>"),
+        format!("{page}<h1>Sign in to continue</h1>"),
+        format!("{page}<p>登录后阅读</p>"),
+        format!("{page}<div class='paywall'>会员专享</div>"),
+        page.replace(body, &"文".repeat(70_000)),
+    ] {
+        assert!(
+            extract_prose(&blocked).is_none(),
+            "{}",
+            blocked.chars().take(300).collect::<String>()
+        );
+    }
+}
+
+#[test]
+fn scholarly_json_ld_does_not_override_access_restrictions_or_unrelated_pages() {
+    let script = r#"<script type="application/ld+json">
+        {"@type":"ScholarlyArticle","headline":"数据分析","isAccessibleForFree":true,
+        "articleBody":"研究人员比较多组观测数据，并根据各组方差分析实验结果。"}
+        </script>"#;
+    let source = format!("<title>数据分析</title>{script}");
+    assert!(extract_prose(&source).unwrap().contains("研究人员"));
+    for blocked in [
+        source.replace("true", r#"true,"hasPart":[{"isAccessibleForFree":false}]"#),
+        format!("{source}<p>Subscribe to continue reading</p>"),
+        format!("<meta property='og:title' content='另一篇文章'>{source}"),
+        format!("<title>数据分析</title><main hidden>{script}</main>"),
+    ] {
+        assert!(extract_prose(&blocked).is_none());
+    }
 }
 
 #[test]

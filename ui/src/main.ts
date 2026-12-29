@@ -9,6 +9,7 @@ import { AIConfig } from './ai'
 import { Workspace } from './workspace'
 import { Updates, type UpdateProgress } from './updates'
 import { parseLinks } from './batch'
+import { ArticleReader, type Preview } from './article'
 import { ChromeSetup, type Verification } from './chrome'
 
 document.documentElement.classList.toggle('windows', navigator.platform.startsWith('Win'))
@@ -72,6 +73,7 @@ let ai: AIConfig
 let workspace: Workspace
 let appUpdates: Updates
 let chromeSetup: ChromeSetup
+let articles: ArticleReader
 let setRows: ReturnType<typeof resultsView>
 let navItems: Bookmark[] | undefined, navFilter: Filter | undefined
 const covers = new Map<string, string>()
@@ -237,6 +239,7 @@ async function drainChanges() {
 }
 function openModal(body: string, selected?: number) {
   if (appUpdates?.installing) return
+  articles?.cancel()
   const active =
     modal.open && selected !== undefined && selected === detailId
       ? document.activeElement?.closest<HTMLElement>('[data-action]')?.dataset.action
@@ -393,6 +396,7 @@ async function act(button: HTMLButtonElement) {
   const { action, name, type, key, index } = button.dataset
   const id = Number(button.closest<HTMLElement>('[data-id]')?.dataset.id)
   const item = items.find((i) => i.id === id)
+  if (action?.startsWith('article-')) return articles.act(button, item, ai.current)
   if (action?.startsWith('lib-')) return workspace.act(button, item)
   if (action?.startsWith('ai-')) return ai.act(action, button)
   if (action === 'browsers' || action?.startsWith('chrome-')) return chromeSetup.act(button)
@@ -401,11 +405,13 @@ async function act(button: HTMLButtonElement) {
     case 'configure-ai':
       ai.open()
       break
+    case 'summarize-fresh':
     case 'summarize':
       if (ai.current && item) {
         button.disabled = true
         try {
-          await invoke('summarize_link', { id, profileId: ai.current.id })
+          const input = action === 'summarize-fresh' ? { type: 'refresh' } : undefined
+          await invoke('summarize_link', { id, profileId: ai.current.id, input })
           await refresh(id)
         } finally {
           button.disabled = false
@@ -529,6 +535,10 @@ async function start() {
     render,
   })
   await Promise.all([ai.load(), workspace.load()])
+  articles = new ArticleReader(modal, openModal, async (id) => {
+    detailId = id
+    await refresh(id)
+  })
   chromeSetup = new ChromeSetup(modal, openModal)
   appUpdates = new Updates(modal, openModal, () => prefs.online, () => workspace.jobs.running)
   modal.addEventListener('cancel', (event) => {
@@ -536,6 +546,7 @@ async function start() {
   })
   modal.addEventListener('close', () => {
     if (!modal.open) {
+      articles.cancel()
       workspace.closedModal()
       unloadImages(modal)
       modal.replaceChildren()
@@ -548,6 +559,7 @@ async function start() {
     },
     target('main'),
   )
+  await listen<Preview>('chrome-article', ({ payload }) => articles.preview(payload), target('main'))
   await listen<Verification>('chrome-verified', ({ payload }) => chromeSetup.verified(payload), target('main'))
   await listen<number[]>('reading-imported', ({ payload }) => {
     void refreshAll(payload).catch(fail)

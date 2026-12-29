@@ -1,4 +1,5 @@
 import { bookmarkRequest, linkTarget } from './bookmarks.js'
+import { articleOffer, sendArticle } from './chrome-article.js'
 import { pageFor } from './tracker.js'
 
 const $ = (id) => document.getElementById('bookmark-' + id)
@@ -13,7 +14,7 @@ export function mountBookmark(context, initialCheck) {
   let current = context?.page
   let tabId = current?.tabId
   let target = linkTarget(context?.target)
-  let link, item, latest, token, expiry
+  let link, item, latest, token, expiry, article
   let busy = false
   let discard = false
   let stale = false
@@ -41,6 +42,7 @@ export function mountBookmark(context, initialCheck) {
     $('save').hidden = !!item || !form.hidden
     $('save').querySelector('span').textContent = target ? '收藏此链接' : '收藏当前页'
     $('edit').hidden = !item || !form.hidden
+    $('article').hidden = !article || !form.hidden || article.url !== current?.url
     $('undo').hidden = !token || !form.hidden
     $('compare').hidden = !latest
     $('count').textContent = Array.from(note.value).length + ' / 5000'
@@ -100,6 +102,7 @@ export function mountBookmark(context, initialCheck) {
   async function run(type, data = {}, quiet = false) {
     if (busy || !link) return
     busy = true
+    article = null
     discard = false
     if (!quiet) status()
     render()
@@ -112,7 +115,10 @@ export function mountBookmark(context, initialCheck) {
       }
       const result = await bookmarkRequest({ type, url: link.url, ...data })
       const bookmark = result.bookmark
-      if (type === 'lookup') return received(bookmark)
+      if (type === 'lookup') {
+        if (link.url === current?.url) article = articleOffer(result, current, target)
+        return received(bookmark)
+      }
       item = bookmark
       undoToken(result.created && result.token)
       if (type === 'save') {
@@ -152,6 +158,23 @@ export function mountBookmark(context, initialCheck) {
     if (link && form.hidden) void run('lookup', {}, true)
   }
 
+  $('send').onclick = async event => {
+    if (!event.isTrusted || busy || !article || $('article').hidden) return
+    busy = true
+    render()
+    status('正在提取可见正文…')
+    try {
+      await sendArticle(article)
+      article = null
+      status('正文已发送到本机，请回到仓鼠预览并确认。')
+    } catch (error) {
+      status(error.message, true)
+    } finally {
+      busy = false
+      if (link.url !== current?.url) showPage()
+      else render()
+    }
+  }
   $('save').onclick = () => run('save', { title: link.title })
   $('undo').onclick = () => run('undo', { token })
   $('edit').onclick = () => {

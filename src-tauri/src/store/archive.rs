@@ -125,10 +125,12 @@ impl Record {
             || self.saved < 0
             || self.saved > 253402300799
             || !matches!(self.status.as_str(), "ready" | "local" | "unavailable")
-            || self
-                .source
-                .as_deref()
-                .is_some_and(|s| !matches!(s, "local" | "client" | "server" | "intro" | "video"))
+            || self.source.as_deref().is_some_and(|s| {
+                !matches!(
+                    s,
+                    "local" | "cache" | "chrome" | "client" | "server" | "intro" | "video"
+                )
+            })
             || self
                 .cover
                 .as_ref()

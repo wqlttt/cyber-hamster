@@ -96,11 +96,18 @@ fn enrich_later(
                 if !db.preferences().is_ok_and(|p| p.online) {
                     return (None, None);
                 }
-                if job
-                    .as_ref()
-                    .is_some_and(|(job, t)| !t.cancelled() && job.prepare_text())
+                if task.cache_epoch.is_some()
+                    || job
+                        .as_ref()
+                        .is_some_and(|(job, t)| !t.cancelled() && job.prepare_text())
                 {
                     let (meta, page) = ai::read_page(&url).await;
+                    if task.cache_epoch.is_some()
+                        && meta.as_ref().is_some_and(|m| m.video.is_none())
+                        && let Some(body) = page.body.as_deref()
+                    {
+                        db.cache_text(&task, &url, body);
+                    }
                     (meta, Some(page))
                 } else {
                     (hamster_extract::enrich(&url).await.ok(), None)
@@ -148,6 +155,22 @@ fn library(db: State<Library>) -> Result<Vec<Bookmark>> {
 }
 
 #[tauri::command]
+async fn article_cache(
+    window: WebviewWindow,
+    app: AppHandle,
+    enabled: Option<bool>,
+    clear: Option<bool>,
+) -> Result<store::cache::Status> {
+    main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Library>()
+            .cache_settings(enabled, clear.unwrap_or(false))
+    })
+    .await
+    .map_err(|_| "无法访问正文缓存")?
+}
+
+#[tauri::command]
 fn preferences(db: State<Library>) -> Result<Preferences> {
     db.preferences()
 }
@@ -156,6 +179,9 @@ fn preferences(db: State<Library>) -> Result<Preferences> {
 fn configure(app: AppHandle, db: State<Library>, value: Preferences) -> Result<()> {
     for id in db.configure(value)? {
         notify(&app, id);
+    }
+    if !value.online {
+        app.state::<browser::Bridge>().cancel_article();
     }
     clipboard::set_enabled(&app, value.monitor);
     Ok(())
@@ -380,6 +406,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             browser::browser_connection,
             browser::chrome_setup,
+            browser::article::chrome_article,
+            article_cache,
             updates::update_info,
             updates::check_update,
             updates::install_update,

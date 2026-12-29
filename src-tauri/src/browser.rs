@@ -1,5 +1,6 @@
-//! Local imports and single-URL bookmark operations. No page fetch, AI,
+//! Local imports, single-URL operations and requested Chrome text previews. No page fetch, AI,
 //! clipboard access or full-library download over native messaging.
+pub mod article;
 mod channel;
 mod chrome;
 mod registration;
@@ -51,6 +52,11 @@ enum Request {
     Import {
         items: Vec<LinkDraft>,
     },
+    Article {
+        url: String,
+        ticket: String,
+        text: String,
+    },
     Lookup {
         url: String,
     },
@@ -71,6 +77,7 @@ enum Request {
 }
 
 enum Change {
+    Article(article::Delivery),
     Verified(String),
     Imported(Vec<i64>),
     Bookmark(i64),
@@ -78,6 +85,7 @@ enum Change {
 
 fn handle(
     db: &Library,
+    articles: &article::Requests,
     bytes: &[u8],
     desktop_version: &str,
     notify: impl FnOnce(Change),
@@ -105,7 +113,20 @@ fn handle(
             }
             Ok(json!({"added":added}))
         }
-        Request::Lookup { url } => Ok(json!({"bookmark":db.browser_lookup(&url)?})),
+        Request::Lookup { url } => {
+            let bookmark = db.browser_lookup(&url)?;
+            let mut result = json!({"bookmark":bookmark});
+            if let Some(item) = bookmark
+                && let Some(ticket) = articles.ticket(item.id, &url)
+            {
+                result["article_ticket"] = json!(ticket);
+            }
+            Ok(result)
+        }
+        Request::Article { url, ticket, text } => {
+            notify(Change::Article(articles.receive(db, &url, ticket, text)?));
+            Ok(json!({"ok":true}))
+        }
         Request::Save { url, title } => {
             let (bookmark, token) = db.browser_save(url, title)?;
             if let Some(token) = token {
@@ -216,6 +237,7 @@ impl Connections {
 }
 
 pub struct Bridge {
+    articles: article::Requests,
     dir: PathBuf,
     worker: Mutex<Option<async_runtime::JoinHandle<()>>>,
     verified: Mutex<Option<Verification>>,
@@ -228,8 +250,12 @@ struct Verification {
 }
 
 impl Bridge {
+    pub fn cancel_article(&self) {
+        self.articles.cancel(None);
+    }
     pub fn start(app: &mut tauri::App, dir: PathBuf) {
         let bridge = Self {
+            articles: article::Requests::default(),
             dir,
             worker: Mutex::new(None),
             verified: Mutex::new(None),
@@ -262,35 +288,38 @@ impl Bridge {
             while let Ok(mut stream) = listener.accept().await {
                 let _ = timeout(WAIT, async {
                     let bytes = channel::read(&mut stream).await?;
-                    let result =
-                        handle(
-                            &app.state::<Library>(),
-                            &bytes,
-                            &version,
-                            |change| match change {
-                                Change::Verified(version) => {
-                                    let bridge = app.state::<Bridge>();
-                                    if let Ok(mut check) = bridge.verified.lock()
-                                        && let Ok(exe) = std::env::current_exe()
-                                        && registration::registered(&bridge.dir, &exe, false)
-                                    {
-                                        let receipt = Verification {
-                                            version,
-                                            time: SystemTime::now()
-                                                .duration_since(UNIX_EPOCH)
-                                                .unwrap_or_default()
-                                                .as_secs(),
-                                        };
-                                        *check = Some(receipt.clone());
-                                        let _ = app.emit_to("main", "chrome-verified", receipt);
-                                    }
+                    let result = handle(
+                        &app.state::<Library>(),
+                        &app.state::<Bridge>().articles,
+                        &bytes,
+                        &version,
+                        |change| match change {
+                            Change::Verified(version) => {
+                                let bridge = app.state::<Bridge>();
+                                if let Ok(mut check) = bridge.verified.lock()
+                                    && let Ok(exe) = std::env::current_exe()
+                                    && registration::registered(&bridge.dir, &exe, false)
+                                {
+                                    let receipt = Verification {
+                                        version,
+                                        time: SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_secs(),
+                                    };
+                                    *check = Some(receipt.clone());
+                                    let _ = app.emit_to("main", "chrome-verified", receipt);
                                 }
-                                Change::Imported(ids) => {
-                                    let _ = app.emit_to("main", "reading-imported", &ids);
-                                }
-                                Change::Bookmark(id) => crate::notify(&app, id),
-                            },
-                        );
+                            }
+                            Change::Article(preview) => {
+                                let _ = app.emit_to("main", "chrome-article", preview);
+                            }
+                            Change::Imported(ids) => {
+                                let _ = app.emit_to("main", "reading-imported", &ids);
+                            }
+                            Change::Bookmark(id) => crate::notify(&app, id),
+                        },
+                    );
                     channel::write(&mut stream, &reply(result)).await
                 })
                 .await;
@@ -336,6 +365,7 @@ fn connection(
         } else {
             registration::unregister(&bridge.dir, edge)?;
             if !edge {
+                bridge.articles.cancel(None);
                 *bridge.verified.lock().map_err(|_| OFFLINE)? = None;
             }
         }
@@ -425,6 +455,7 @@ mod tests {
         let mut event = None;
         let result = handle(
             db,
+            &article::Requests::default(),
             request.to_string().as_bytes(),
             "0.6.3-beta.3",
             |change| event = Some(change),
@@ -632,9 +663,13 @@ mod tests {
             Library::open(Path::new(":memory:")).unwrap(),
         );
         let request = channel::read(&mut stream).await.unwrap();
-        let result = handle(&db, &request, "0.6.3-beta.3", |event| {
-            assert!(matches!(event, Change::Imported(_)))
-        });
+        let result = handle(
+            &db,
+            &article::Requests::default(),
+            &request,
+            "0.6.3-beta.3",
+            |event| assert!(matches!(event, Change::Imported(_))),
+        );
         channel::write(&mut stream, &reply(result)).await.unwrap();
         assert_eq!(client.await.unwrap(), br#"{"added":1}"#);
         assert_eq!(db.list().unwrap()[0].data.title, "阅读");

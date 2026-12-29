@@ -542,6 +542,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "dirs",
+ "flate2",
  "hamster-extract",
  "image",
  "objc2",

@@ -69,13 +69,26 @@ fn schema_type(value: &Value, wanted: &str) -> bool {
             .is_some_and(|types| types.iter().any(|t| t == wanted))
 }
 
+fn schema_article(value: &Value) -> bool {
+    [
+        "Article",
+        "BlogPosting",
+        "NewsArticle",
+        "ScholarlyArticle",
+        "TechArticle",
+    ]
+    .iter()
+    .any(|ty| schema_type(value, ty))
+}
+
 // Resolve the page's explicit main entity across script blocks first. Otherwise
 // a sidebar VideoObject must not displace a declared article, regardless of order.
 fn structured_data(document: &Html, prefer_video: bool, article_markup: bool) -> Option<Value> {
-    let selector = Selector::parse("script[type='application/ld+json']").ok()?;
+    let selector = Selector::parse("script[type='application/ld+json']:not([src])").ok()?;
     let data: Vec<Value> = document
         .select(&selector)
         .take(16)
+        .filter(|node| article::eligible_source(*node))
         .filter_map(|node| node.text().next())
         .filter(|raw| raw.len() <= 192 * 1024)
         .filter_map(|raw| serde_json::from_str(raw).ok())
@@ -94,9 +107,9 @@ fn structured_data(document: &Html, prefer_video: bool, article_markup: bool) ->
         }
     }
     let article = |v: &Value| {
-        ["Article", "BlogPosting", "NewsArticle", "Product", "Recipe"]
-            .iter()
-            .any(|k| schema_type(v, k))
+        schema_article(v)
+            || schema_type(v, "Product")
+            || schema_type(v, "Recipe")
             || (v.get("headline").is_some()
                 && !video_page::is_video(v)
                 && !schema_type(v, "WebPage"))
@@ -261,10 +274,7 @@ pub fn parse(page: net::Page, with_text: bool) -> Result<(Metadata, Option<Strin
             }
         }
     }
-    let article = article_markup
-        || ["Article", "BlogPosting", "NewsArticle"]
-            .iter()
-            .any(|ty| schema_type(&json, ty));
+    let article = article_markup || schema_article(&json);
     if video || (video_page::is_video(&json) && field(&["og:type"]) != Some("article")) {
         if data.video.is_none() {
             keywords.insert(0, "视频".into());
@@ -330,27 +340,7 @@ pub fn parse(page: net::Page, with_text: bool) -> Result<(Metadata, Option<Strin
 
     rules::classify(&mut data, &keywords);
     let body = if with_text {
-        article::extract(&html, &data.title).or_else(|| {
-            // A script-rendered article may provide its public text in JSON-LD.
-            // Metadata, previews and paywalled excerpts are not article bodies.
-            if !article || json["isAccessibleForFree"] != true || article::wall(&data.title) {
-                return None;
-            }
-            let body = clean(json["articleBody"].as_str()?, 12_000);
-            if body.chars().filter(|c| c.is_alphanumeric()).count() < 24
-                || article::wall(&body)
-                || body == data.title
-                || body.contains('<')
-            {
-                return None;
-            }
-            Some(
-                format!("{}\n{body}", data.title)
-                    .chars()
-                    .take(12_000)
-                    .collect(),
-            )
-        })
+        article::extract(&html, &data.title, article.then_some(&json))
     } else {
         None
     };

@@ -1,4 +1,5 @@
 pub mod archive;
+pub(crate) mod cache;
 #[cfg(test)]
 #[path = "store/tests.rs"]
 mod desktop_tests;
@@ -41,6 +42,7 @@ struct Active {
 // a generation check inside the DB lock, so a late response cannot finish a newer job.
 pub struct Task {
     pub id: i64,
+    pub(crate) cache_epoch: Option<i64>,
     kind: Work,
     stop: watch::Receiver<()>,
 }
@@ -128,7 +130,17 @@ impl State {
                 automatic,
             },
         );
-        Task { id, kind, stop }
+        // Capture consent before queuing, not when a page or model slot opens.
+        let cache_epoch = match kind {
+            Work::Page | Work::Summary => cache::epoch(self),
+            _ => None,
+        };
+        Task {
+            id,
+            kind,
+            stop,
+            cache_epoch,
+        }
     }
 
     fn overlay(&self, mut b: Bookmark) -> Bookmark {
@@ -342,6 +354,7 @@ impl Library {
         }
         group::migrate(&db)?;
         extension::init(&db)?;
+        cache::init(&db)?;
         // Older failures have no trustworthy stage. Don't guess it from translated text.
         if !db
             .column_exists(None, "summaries", "retry_text")
@@ -552,6 +565,18 @@ impl Library {
         let item = find(&db, id)?;
         if db.jobs.contains_key(&(id, Work::Page)) {
             return Err("正在解析该链接".into());
+        }
+        // Do not race two writers of the same cached page. With caching off,
+        // metadata and a manual summary remain independently cancellable.
+        if db.jobs.contains_key(&(id, Work::Summary))
+            && item.data.video.is_none()
+            && db
+                .query_row("SELECT enabled FROM article_settings", [], |r| {
+                    r.get::<_, bool>(0)
+                })
+                .map_err(db_error)?
+        {
+            return Err("请等待当前总结完成再刷新网页".into());
         }
         db.jobs.remove(&(id, Work::Cover));
         db.failures.remove(&(id, Work::Cover));
