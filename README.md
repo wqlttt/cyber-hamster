@@ -200,7 +200,7 @@ npm run build
 
 ### 发布正式版
 
-日常推送只测试和打包。发布时执行 `npm run version:set -- 0.6.4`（将示例版本替换为更高的 `X.Y.Z`），同步更新 npm、Tauri、Cargo 的清单和锁文件。可在 `.github/releases/vX.Y.Z.md` 补充中文更新说明，正文首段会显示在应用内。把这些改动一起提交到 `main`。
+日常推送只测试和打包。确定要发布时，执行 `npm run version:set -- X.Y.Z`（将 `X.Y.Z` 替换为高于当前版本的正式版本号），同步更新 npm、Tauri、Cargo 的清单和锁文件。可在 `.github/releases/vX.Y.Z.md` 补充中文更新说明，正文首段会显示在应用内。把功能改动和版本更新一起推送到 `main`，只需跑一轮双端检查。
 
 - 仅当这次推送提高了版本号，且 macOS 和 Windows 测试、打包全部成功后，才会发布。拉取请求和手动构建不发布。
 - 发布任务使用仓库的 Actions Secrets `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 为 macOS 通用更新包和 Windows 安装包签名。签名包含应用版本号，公钥在 `src-tauri/tauri.conf.json`。请单独备份私钥和密码。已安装的客户端依赖原公钥，请勿直接更换密钥。
