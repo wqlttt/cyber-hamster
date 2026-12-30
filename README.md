@@ -196,11 +196,23 @@ npm run build
 - `npm test` 运行 Rust 和前端逻辑测试。模拟 AI 网关需要在本机回环地址监听，不使用真实服务或密钥。可选的 `cargo test --workspace --locked -- --ignored --test-threads=1` 会串行测试 macOS 临时剪贴板和维基百科、GitHub、Figma 和 Designeer 的公开网页及预览图。外站响应速度和访问限制会影响结果。
 - `npm run test:ui` 使用 Playwright 在独立浏览器里测试打包后的界面。测试模拟 Tauri 通信，含 5,000 条收藏、启动期间更新、编辑冲突、批量导入、拖放与多选、备份和恢复、AI 任务、密钥状态及剪贴板弹窗。设置 `UI_ENGINE=webkit` 可改用已安装的 WebKit。
 - `npm run build` 在 macOS 生成 `dist/CyberHamster.app` 并验证临时签名，未作 Apple 公证。Windows 生成当前用户安装包 `dist/CyberHamster_*_x64-setup.exe`（x64 构建）和免安装的 `dist/CyberHamster.exe`。如果还生成了 `WebView2Loader.dll`，直接运行时请把它与程序放在同一目录。Windows 默认不签名。参考 [Tauri Windows 安装程序](https://v2.tauri.app/distribute/windows-installer/)。
-- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。工作流 [Desktop checks](.github/workflows/desktop.yml) 在 macOS 和 Windows 上执行检查。Windows 会分别验证安装版与免安装版的主窗口隐藏和再次启动恢复。`main` 的代码变更及手动触发的构建会保留 7 天下载包，macOS 同时提供通用版 DMG 和 ZIP，Windows 包括安装包和免安装版。
+- `npm run icons` 从 `assets/hamster.png` 重新生成两端图标。
+
+### 自动检查与试用包
+
+[Desktop checks](.github/workflows/desktop.yml) 先核对版本号，再在 macOS 和 Windows 上运行格式检查、Clippy、单元测试和界面测试。
+
+| 触发方式 | 双端检查 | 构建和验证安装包 | 公开发布 |
+| --- | --- | --- | --- |
+| 提交拉取请求，或向 `main` 推送未升版本的代码 | 是 | 否 | 否 |
+| 在 Actions → Desktop checks 中手动点击 Run workflow | 是 | 是 | 否 |
+| 向 `main` 推送更高的正式版本号 | 是 | 是 | 双端通过后发布 |
+
+需要试用包时，手动运行工作流，在该次运行的 Artifacts 中下载，文件保留 7 天。macOS 提供通用版 DMG 和 ZIP，Windows 提供安装包和免安装版。完整构建会检查 Mac 的两种处理器架构和签名，并在 Windows 上分别验证安装版和免安装版的主窗口隐藏与再次启动恢复。
 
 ### 发布正式版
 
-日常推送只测试和打包。确定要发布时，执行 `npm run version:set -- X.Y.Z`（将 `X.Y.Z` 替换为高于当前版本的正式版本号），同步更新 npm、Tauri、Cargo 的清单和锁文件。可在 `.github/releases/vX.Y.Z.md` 补充中文更新说明，正文首段会显示在应用内。把功能改动和版本更新一起推送到 `main`，只需跑一轮双端检查。
+确定要发布时，执行 `npm run version:set -- X.Y.Z`（将 `X.Y.Z` 替换为高于当前版本的正式版本号），同步更新 npm、Tauri、Cargo 的清单和锁文件。可在 `.github/releases/vX.Y.Z.md` 补充中文更新说明，正文首段会显示在应用内。把功能改动和版本更新一起推送到 `main`，只需跑一轮双端检查。
 
 - 仅当这次推送提高了版本号，且 macOS 和 Windows 测试、打包全部成功后，才会发布。拉取请求和手动构建不发布。
 - 发布任务使用仓库的 Actions Secrets `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 为 macOS 通用更新包和 Windows 安装包签名。签名包含应用版本号，公钥在 `src-tauri/tauri.conf.json`。请单独备份私钥和密码。已安装的客户端依赖原公钥，请勿直接更换密钥。

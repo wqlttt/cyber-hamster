@@ -10,8 +10,32 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Check app version consistency
+        run: node --input-type=module -e "import {readVersion} from './scripts/version.mjs'; console.log(readVersion())"
+      - name: Check for a version increase in this push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+        id: version
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/release.mjs plan >> "$GITHUB_OUTPUT"
+
   desktop:
+    needs: version
     env:
+      # Manual runs can produce test packages, but never a release tag.
+      BUILD_PACKAGES: ${{ github.event_name == 'workflow_dispatch' || needs.version.outputs.tag != '' }}
       CYBER_HAMSTER_CHROME_STORE_ID: ${{ vars.CYBER_HAMSTER_CHROME_STORE_ID }}
     strategy:
       fail-fast: false
@@ -30,15 +54,13 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt
       - run: rustup default stable
       - run: npm ci
-      - name: Check app version consistency
-        run: node --input-type=module -e "import {readVersion} from './scripts/version.mjs'; console.log(readVersion())"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: npm test
       - run: npx playwright install chromium
       - run: npm run test:ui
       - name: Build the macOS universal app
-        if: runner.os == 'macOS'
+        if: env.BUILD_PACKAGES == 'true' && runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           npm run build -- --target universal-apple-darwin
@@ -58,25 +80,26 @@ jobs:
           codesign --verify --deep --strict "$unpacked/CyberHamster.app"
           diff -qr dist/CyberHamster.app "$unpacked/CyberHamster.app"
       - uses: actions/setup-python@v6
-        if: runner.os == 'macOS'
+        if: env.BUILD_PACKAGES == 'true' && runner.os == 'macOS'
         with:
           python-version: '3.13'
       - name: Build and verify the macOS disk image
-        if: runner.os == 'macOS'
+        if: env.BUILD_PACKAGES == 'true' && runner.os == 'macOS'
         run: |
           python3 -m venv "$RUNNER_TEMP/dmg-env"
           "$RUNNER_TEMP/dmg-env/bin/python" -m pip install --require-hashes --only-binary=:all: -r scripts/dmg/requirements.txt
           PATH="$RUNNER_TEMP/dmg-env/bin:$PATH" npm run dmg
           cp dist/CyberHamster-macOS-universal.dmg release/
       - name: Build the Windows app
-        if: runner.os == 'Windows'
+        if: env.BUILD_PACKAGES == 'true' && runner.os == 'Windows'
         run: npm run build
       - name: Build the browser extension
+        if: env.BUILD_PACKAGES == 'true'
         run: |
           npm run build:extension
           npm run build:chrome-store
       - name: Install and reopen the Windows app
-        if: runner.os == 'Windows'
+        if: env.BUILD_PACKAGES == 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $installer = Get-ChildItem dist -Filter '*-setup.exe' | Select-Object -First 1
@@ -92,7 +115,7 @@ jobs:
           if (Test-Path 'dist/WebView2Loader.dll') { $files += 'dist/WebView2Loader.dll' }
           Compress-Archive -Path $files -DestinationPath 'release/CyberHamster-Windows-x64-Portable.zip'
       - uses: actions/upload-artifact@v7
-        if: github.event_name != 'pull_request'
+        if: env.BUILD_PACKAGES == 'true'
         with:
           name: desktop-${{ runner.os }}
           path: release/
@@ -100,28 +123,9 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  version:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - name: Check for a version increase in this push
-        id: version
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: node scripts/release.mjs plan >> "$GITHUB_OUTPUT"
-
   release:
     needs: [desktop, version]
-    if: needs.version.outputs.tag != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
