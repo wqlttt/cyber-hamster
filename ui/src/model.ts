@@ -40,16 +40,6 @@ export type Bookmark = Metadata & {
 }
 export type Added = { item: Bookmark; created: boolean }
 export type Preferences = { monitor: boolean; online: boolean }
-export const categories = [
-  '知识学习',
-  '开发技术',
-  '设计灵感',
-  '影音娱乐',
-  '阅读写作',
-  '生活方式',
-  '实用工具',
-  '未分类',
-]
 export const samples = [
   ['维基百科', 'https://zh.wikipedia.org/wiki/Wikipedia:%E9%A6%96%E9%A1%B5'],
   ['GitHub', 'https://github.com/rust-lang/rust'],
@@ -342,6 +332,7 @@ export type AISettings = {
   active: string | null
   automatic: boolean
   organize?: boolean
+  organize_needs_consent?: boolean
   auto_video?: boolean
   profiles: Profile[]
 }

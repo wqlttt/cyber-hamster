@@ -189,7 +189,13 @@ fn configure(app: AppHandle, db: State<Library>, value: Preferences) -> Result<(
 
 #[tauri::command]
 fn candidate(app: AppHandle) -> Option<Metadata> {
-    clipboard::current(&app)
+    let mut data = clipboard::current(&app)?;
+    data.category = app
+        .state::<Library>()
+        .category_catalog()
+        .ok()?
+        .automatic(&data.category);
+    Some(data)
 }
 
 #[tauri::command]
@@ -200,7 +206,13 @@ fn dismiss(app: AppHandle, url: String) {
 }
 
 #[tauri::command]
-fn inspect_link(url: String, share: Option<String>) -> Result<Metadata> {
+fn inspect_link(db: State<Library>, url: String, share: Option<String>) -> Result<Metadata> {
+    let mut data = identify_link(url, share)?;
+    data.category = db.category_catalog()?.automatic(&data.category);
+    Ok(data)
+}
+
+fn identify_link(url: String, share: Option<String>) -> Result<Metadata> {
     let data = identify(&url)?;
     Ok(share
         .as_deref()
@@ -218,7 +230,7 @@ async fn save_link(
     share: Option<String>,
     folder: Option<i64>,
 ) -> Result<Added> {
-    let mut data = inspect_link(url, share)?;
+    let mut data = identify_link(url, share)?;
     let candidate = clipboard::current(&app).filter(|item| item.url == data.url);
     let active = candidate.is_some();
     if window.label() == "clip" {
@@ -422,6 +434,8 @@ fn main() {
             ai::summarize_link,
             ai::ai_organize_auto,
             ai::organize_link,
+            desktop::categories,
+            desktop::change_category,
             desktop::collections,
             desktop::set_collection,
             desktop::drop_collection,

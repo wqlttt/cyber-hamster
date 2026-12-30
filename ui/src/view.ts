@@ -1,4 +1,7 @@
 import {
+  GripVertical,
+  ChevronUp,
+  Merge,
   FolderPlus,
   Link2Off,
   Inbox,
@@ -60,13 +63,16 @@ import {
   CheckCheck,
   LockKeyhole,
 } from 'lucide'
-import { categories, dateLabel, disclosure, healthLabels, matches, samples, scopes } from './model'
+import { dateLabel, disclosure, healthLabels, matches, samples, scopes } from './model'
 import type { Bookmark as Entry, Filter, Metadata, Preferences, Profile } from './model'
 
 const windows = navigator.platform.startsWith('Win')
 const shortcut = (key: string) => (windows ? 'Ctrl+' + key : '⌘ ' + key)
 
 const glyphs = {
+  GripVertical,
+  ChevronUp,
+  Merge,
   FolderPlus,
   Link2Off,
   Inbox,
@@ -189,10 +195,29 @@ export function shell() {
   <dialog id="modal" aria-labelledby="modal-title"></dialog>
   <div id="toast" role="status"></div>`
 }
-export function navigation(items: Entry[], filter: Filter) {
+// Keep the artwork tied to the category, even after the sidebar is reordered.
+const categoryArt = new Map<string, Icon>([
+  ['知识学习', 'BookOpen'],
+  ['开发技术', 'Code2'],
+  ['设计灵感', 'Palette'],
+  ['影音娱乐', 'Film'],
+  ['阅读写作', 'NotebookPen'],
+  ['生活方式', 'Coffee'],
+  ['实用工具', 'Wrench'],
+  ['未分类', 'Globe2'],
+])
+const tones = Array.from(categoryArt.keys())
+export function categoryTone(name: string) {
+  const i = tones.indexOf(name)
+  return 'tone' + (i >= 0 ? i : Array.from(name).reduce((n, c) => (n * 31 + c.codePointAt(0)!) % 7, 0))
+}
+export function categoryOptions(names: string[]) {
+  return names.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join('')
+}
+export function navigation(items: Entry[], filter: Filter, categories: string[]) {
   const nav = (f: Filter, glyph: Icon, color = '', count?: number) => {
     const active = filter.type === f.type && filter.name === f.name
-    return `<button class="nav-row ${active ? 'active' : ''}" data-action="navigate" data-type="${f.type}" data-name="${esc(f.name)}" title="${esc(f.name)}" ${active ? 'aria-current="page"' : ''}>
+    return `<button class="nav-row ${active ? 'active' : ''}" data-action="navigate" data-type="${f.type}" data-name="${esc(f.name)}" title="${esc(f.name)}" ${f.type === 'category' ? 'draggable="true"' : ''} ${active ? 'aria-current="page"' : ''}>
     <span class="nav-icon ${color}">${icon(glyph, 18)}</span><span class="ellipsis">${esc(f.name)}</span>
     ${count ? `<small>${count}</small>` : ''}</button>`
   }
@@ -214,17 +239,18 @@ export function navigation(items: Entry[], filter: Filter) {
     counts.set(item.category, (counts.get(item.category) || 0) + 1)
     item.tags.forEach((t) => tags.set(t, (tags.get(t) || 0) + 1))
   })
-  const folders = allCategories(items)
-    .map((name, i) => nav({ type: 'category', name }, 'Folder', `folder tone${i % 8}`, counts.get(name)))
+  const folders = categories
+    .map((name) => nav({ type: 'category', name }, 'Folder', `folder ${categoryTone(name)}`, counts.get(name)))
     .join('')
   const words = Array.from(tags)
     .sort((a, b) => b[1] - a[1])
     .map(([name, count]) => nav({ type: 'tag', name }, 'Hash', '', count))
     .join('')
-  return `${list}<div id="collections"></div><h3>分类</h3>${folders}${words ? `<h3>标签</h3>${words}` : ''}`
-}
-export function allCategories(items: Entry[]) {
-  return Array.from(new Set([...categories, ...items.map((i) => i.category)]))
+  return `${list}<div id="collections"></div>
+    <h3 class="folder-heading category-heading">分类
+      ${iconButton('lib-cat-manage', 'MoreHorizontal', '管理分类')}
+      ${iconButton('lib-cat-new', 'Plus', '新建分类')}
+    </h3>${folders}${words ? `<h3>标签</h3>${words}` : ''}`
 }
 
 function logo(site: string, size = 18) {
@@ -319,11 +345,9 @@ function artwork(item: Entry) {
       }
     </div>`
   }
-  const i = categories.indexOf(item.category)
-  const names: Icon[] = ['BookOpen', 'Code2', 'Palette', 'Film', 'NotebookPen', 'Coffee', 'Wrench', 'Globe2']
   const special = samples.some(([site]) => site === item.site)
-  return `<div class="artwork tone${i < 0 ? 7 : i} ${item.site === 'GitHub' ? 'dark-cover' : ''}">
-      ${special ? logo(item.site, 38) : icon(names[i] || 'Globe2', 33)}<strong class="ellipsis">${esc(item.site)}</strong>
+  return `<div class="artwork ${categoryTone(item.category)} ${item.site === 'GitHub' ? 'dark-cover' : ''}">
+      ${special ? logo(item.site, 38) : icon(categoryArt.get(item.category) ?? 'Globe2', 33)}<strong class="ellipsis">${esc(item.site)}</strong>
       ${item.has_cover ? `<img alt="" data-cover="${item.id}" data-version="${item.cover_version}">` : ''}</div>`
 }
 export function entry(item: Entry) {
@@ -476,7 +500,7 @@ export function detail(item: Entry, prefs: Preferences, profile?: Profile, folde
     <button class="primary" data-action="open">${videoLike ? '打开原视频' : '打开链接'}${icon('ArrowUpRight', 16)}</button></div>
   </section>`
 }
-export function edit(item: Entry, items: Entry[]) {
+export function edit(item: Entry, categories: string[]) {
   return `<form id="edit-form" data-id="${item.id}">
     <div class="dialog-title"><h2>编辑收藏</h2>${close()}</div>
     <label>标题<input name="title" maxlength="500" autofocus required value="${esc(item.title)}"></label>
@@ -487,9 +511,7 @@ export function edit(item: Entry, items: Entry[]) {
         : ''
     }
     <label>分类<input name="category" list="categories" required maxlength="32" value="${esc(item.category)}" placeholder="选择或输入分类名称"></label>
-    <datalist id="categories">${allCategories(items)
-      .map((name) => `<option value="${esc(name)}"></option>`)
-      .join('')}</datalist>
+    <datalist id="categories">${categoryOptions(categories)}</datalist>
     <label>标签<input name="tags" value="${esc(item.tags.join('，'))}" placeholder="多个标签用逗号隔开"></label>
     <label>笔记<textarea name="note" maxlength="5000" placeholder="为什么收藏这个链接？">${esc(item.note)}</textarea></label>
     <div class="dialog-actions"><button class="secondary" type="button" data-action="detail">取消</button>

@@ -1,5 +1,6 @@
 pub mod archive;
 pub(crate) mod cache;
+pub(crate) mod category;
 #[cfg(test)]
 #[path = "store/tests.rs"]
 mod desktop_tests;
@@ -353,6 +354,7 @@ impl Library {
                 .map_err(db_error)?;
         }
         group::migrate(&db)?;
+        category::init(&db)?;
         extension::init(&db)?;
         cache::init(&db)?;
         // Older failures have no trustworthy stage. Don't guess it from translated text.
@@ -480,9 +482,15 @@ impl Library {
         self.add_in(data, request_page, None)
     }
 
-    pub fn add_in(&self, data: Metadata, request_page: bool, folder: Option<i64>) -> Result<Added> {
+    pub fn add_in(
+        &self,
+        mut data: Metadata,
+        request_page: bool,
+        folder: Option<i64>,
+    ) -> Result<Added> {
         let mut db = self.db()?;
         group::check_collection(&db, folder)?;
+        data.category = category::read(&db)?.automatic(&data.category);
         let online = request_page && db.online()?;
         let status = "local";
         let created = db
@@ -716,6 +724,8 @@ impl Library {
             }
             if edited & 2 != 0 {
                 meta.category = current.category;
+            } else {
+                meta.category = category::read(&db)?.automatic(&meta.category);
             }
             if edited & 4 != 0 {
                 meta.tags = current.tags;
@@ -742,6 +752,9 @@ impl Library {
     pub fn edit(&self, id: i64, edits: Edits) -> Result<()> {
         let mut db = self.db()?;
         let tx = db.db.transaction().map_err(db_error)?;
+        if let Some(name) = &edits.category {
+            category::ensure(&tx, name.trim())?;
+        }
         let mask = Self::apply_edit(&tx, id, edits)?;
         tx.commit().map_err(db_error)?;
         Self::invalidate_edit(&mut db, id, mask);
@@ -764,9 +777,6 @@ impl Library {
         }
         if let Some(category) = edits.category {
             let category = category.trim();
-            if category.is_empty() || category.chars().count() > 32 {
-                return Err("请填写 1 到 32 个字的分类".into());
-            }
             if category != meta.category {
                 meta.category = category.into();
                 mask |= 2;
@@ -1270,8 +1280,15 @@ mod tests {
             },
         )
         .unwrap();
+        // A pending page returns a built-in rule. Its destination may have
+        // been renamed since the request started.
+        db.change_category(category::Operation::Rename {
+            name: "阅读写作".into(),
+            to: "参考".into(),
+        })
+        .unwrap();
         data.title = "另一个标题".into();
-        data.category = "参考".into();
+        data.category = "阅读写作".into();
         data.image = Some("https://example.com/image".into());
         let (_, cover) = db
             .finish(&added.page.unwrap(), Some(data), false)

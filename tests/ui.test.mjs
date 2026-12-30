@@ -32,6 +32,7 @@ async function boot(t, options = {}) {
       chromeInfo = {},
       readingMode = 'web_fetch',
       folders = [],
+      categories = ['知识学习', '开发技术', '设计灵感', '影音娱乐', '阅读写作', '生活方式', '实用工具', '未分类'],
       existingKey = false,
       platform = 'Win32',
       needsKey = false,
@@ -90,6 +91,9 @@ async function boot(t, options = {}) {
       const calls = []
       const emit = (id) => handlers['library-changed']({ event: 'library-changed', payload: id })
       const removed = new Map()
+      const register = (name) => {
+        if (name && !categories.includes(name)) categories.push(name)
+      }
       const backups = { enabled: false, files: [] }
       const progress = (payload) => handlers['update-progress']({ event: 'update-progress', payload })
       const imported = (payload) => handlers['reading-imported']({ event: 'reading-imported', payload })
@@ -115,6 +119,27 @@ async function boot(t, options = {}) {
               return args.handler
             case 'configure':
               return window.fixture.onConfigure?.()
+            case 'categories':
+              return [...categories]
+            case 'change_category': {
+              const { kind, name, to, names } = args.op
+              if (window.fixture.onCategory) await window.fixture.onCategory(args.op)
+              if ((kind === 'create' || kind === 'rename') && categories.includes(to ?? name)) {
+                throw '分类名称已存在，请换个名称或使用合并'
+              }
+              if (kind === 'create') register(name)
+              else if (kind === 'order') categories = [...names]
+              else {
+                const i = categories.indexOf(name)
+                if (i < 0 || name === '未分类') throw '不可修改该分类'
+                if (kind === 'rename') categories[i] = to
+                else categories.splice(i, 1)
+                for (const item of [...rows.values(), ...removed.values()]) {
+                  if (item.category === name) item.category = to ?? '未分类'
+                }
+              }
+              return [...categories]
+            }
             case 'collections':
               return structuredClone(folders)
             case 'set_collection': {
@@ -139,7 +164,10 @@ async function boot(t, options = {}) {
               for (const id of args.ids) {
                 const item = rows.get(id)
                 const op = args.operation
-                if (op.kind === 'category') item.category = op.name
+                if (op.kind === 'category') {
+                  register(op.name)
+                  item.category = op.name
+                }
                 if (op.kind === 'star') item.starred = op.value
                 if (op.kind === 'collection') item.collection_id = op.id
                 if (op.kind === 'tags') item.tags = op.tags
@@ -258,6 +286,7 @@ async function boot(t, options = {}) {
               return result
             }
             case 'update':
+              register(args.value.category)
               Object.assign(row, args.value)
               return
             case 'remove':
@@ -1445,4 +1474,146 @@ test('a paused reader can save, undo and resolve a desktop revision conflict wit
   assert.equal(messages.filter(kind => kind === 'save').length, 2)
   assert.ok(await p.locator('#bookmark-undo').isHidden())
   assert.ok(await p.locator('#start').isVisible())
+})
+
+const catList = '#nav [data-type=category]'
+const category = (p, name) => p.locator(catList).filter({ hasText: name })
+const categoryForm = '#lib-cat-form'
+const saveCategory = async (p, name) => {
+  if (name) await p.fill(categoryForm + ' input[name=name]', name)
+  await p.click(categoryForm + ' button[type=submit]')
+}
+const catNames = (p) => p.locator(catList).evaluateAll((els) => els.map((el) => el.dataset.name))
+
+test('category creation preserves empty categories and never injects markup or duplicates', async (t) => {
+  const p = await boot(t, { count: 0, categories: ['知识学习', '未分类'] })
+  assert.deepEqual(await catNames(p), ['知识学习', '未分类'])
+  await act(p, 'lib-cat-new')
+  await saveCategory(p, '知识学习')
+  await p.waitForSelector('#modal .warning')
+  assert.match(await p.textContent('#modal .warning'), /已存在/)
+  assert.equal(await p.inputValue('#lib-cat-form input'), '知识学习')
+  const name = '论文 <b>Research</b> & "A"'
+  await saveCategory(p, '  ' + name + '  ')
+  await p.waitForSelector('#modal', { state: 'hidden' })
+  assert.deepEqual(await catNames(p), ['知识学习', '未分类', name])
+  assert.equal(await p.locator(catList + ' b').count(), 0)
+  await category(p, 'Research').click()
+  assert.equal(await p.textContent('#title'), name)
+  assert.equal(await p.textContent('#total'), '0 个链接')
+  await act(p, 'lib-cat-manage')
+  assert.equal(await p.locator('#category-list li').count(), 3)
+  assert.equal(await p.locator('#category-list [data-name="未分类"] button[data-action=lib-cat-edit]:enabled').count(), 0)
+  assert.equal(await p.locator('#category-list li b').count(), 0)
+})
+
+test('category rename, merge and delete follow the selected sidebar and retain all bookmarks', async (t) => {
+  const p = await boot(t, { count: 2, categories: ['知识学习', '论文', '未分类'] })
+  await category(p, '知识学习').click()
+  await category(p, '知识学习').click({ button: 'right' })
+  await saveCategory(p, '研究材料')
+  await p.waitForSelector('#modal', { state: 'hidden' })
+  assert.equal(await p.textContent('#title'), '研究材料')
+  assert.equal(await p.textContent('#total'), '2 个链接')
+  assert.deepEqual(await catNames(p), ['研究材料', '论文', '未分类'])
+  await category(p, '研究材料').click({ button: 'right' })
+  await act(p, 'lib-cat-merge')
+  assert.match(await p.textContent('#lib-cat-form'), /2 条收藏/)
+  assert.equal(await p.locator('#lib-cat-form option[value="研究材料"]').count(), 0)
+  await p.selectOption('#lib-cat-form select[name=to]', '论文')
+  await saveCategory(p)
+  await p.waitForSelector('#modal', { state: 'hidden' })
+  assert.equal(await p.textContent('#title'), '论文')
+  assert.deepEqual(await catNames(p), ['论文', '未分类'])
+  await category(p, '论文').click({ button: 'right' })
+  await act(p, 'lib-cat-delete')
+  assert.match(await p.textContent('#lib-cat-form'), /未分类/)
+  await p.click('#lib-cat-form .secondary')
+  assert.equal(await p.inputValue('#lib-cat-form input[name=name]'), '论文')
+  assert.equal((await uiCalls(p, 'change_category')).length, 2)
+  await act(p, 'lib-cat-delete')
+  await saveCategory(p)
+  await p.waitForSelector('#modal', { state: 'hidden' })
+  assert.deepEqual(await catNames(p), ['未分类'])
+  assert.equal(await p.textContent('#title'), '未分类')
+  assert.equal(await p.textContent('#total'), '2 个链接')
+  assert.deepEqual(await p.evaluate(() => [...fixture.rows.values()].map((r) => r.category)), ['未分类', '未分类'])
+  assert.equal((await uiCalls(p, 'remove')).length, 0)
+})
+
+test('dragging categories changes order only, dragging bookmarks reclassifies, and keyboard moves work', async (t) => {
+  const p = await boot(t, { categories: ['知识学习', '科研论文', '未分类'] })
+  await category(p, '知识学习').dragTo(category(p, '科研论文'), { targetPosition: { x: 22, y: 25 } })
+  await p.waitForFunction(() => document.querySelector('#nav [data-type=category]').dataset.name === '科研论文')
+  assert.deepEqual(await catNames(p), ['科研论文', '知识学习', '未分类'])
+  assert.equal((await uiCalls(p, 'batch_edit')).length, 0)
+  await p.locator('article .hit').dragTo(category(p, '科研论文'))
+  await p.waitForFunction(() => fixture.rows.get(1).category === '科研论文')
+  assert.equal((await uiCalls(p, 'change_category')).length, 1)
+  await act(p, 'lib-cat-manage')
+  const up = p.locator('#category-list [data-name="未分类"] [data-action=lib-cat-up]')
+  await up.press('Enter')
+  await p.waitForFunction(() => document.querySelectorAll('#category-list li')[1]?.dataset.name === '未分类')
+  assert.deepEqual(await catNames(p), ['科研论文', '未分类', '知识学习'])
+  await p.locator('#category-list [data-name="科研论文"] .cat-name').click()
+  await saveCategory(p, '科研笔记')
+  await p.waitForSelector('#category-list [data-name="科研笔记"]')
+  assert.deepEqual(await catNames(p), ['科研笔记', '未分类', '知识学习'])
+})
+
+test('typed categories sync with the sidebar, empty names survive and failed moves keep the order', async (t) => {
+  const p = await boot(t, { categories: ['知识学习', '论文', '未分类'] })
+  await p.click('article .hit')
+  await act(p, 'edit')
+  await p.fill('#edit-form input[name=category]', '新分组')
+  await p.click('#edit-form .primary')
+  await p.waitForSelector('#nav [data-name="新分组"]')
+  await p.keyboard.press('Escape')
+  await act(p, 'lib-cat-manage')
+  await p.evaluate(() => { fixture.onCategory = () => { throw '保存分类失败' } })
+  await p.click('#category-list [data-name="新分组"] [data-action=lib-cat-up]')
+  await p.waitForSelector('#modal .warning')
+  assert.match(await p.textContent('#modal .warning'), /保存分类失败/)
+  assert.deepEqual(await catNames(p), ['知识学习', '论文', '未分类', '新分组'])
+})
+
+test('a delayed category rename keeps the search and any newer bookmark draft', async (t) => {
+  const p = await boot(t)
+  await category(p, '知识学习').click()
+  await p.fill('#search', '示例')
+  await p.evaluate(() => {
+    fixture.onCategory = () => new Promise((resolve) => { fixture.finishRename = resolve })
+  })
+  await category(p, '知识学习').click({ button: 'right' })
+  await saveCategory(p, '笔记本')
+  await p.waitForFunction(() => !!fixture.finishRename)
+  await p.keyboard.press('Escape')
+  await p.click('article .hit')
+  await act(p, 'edit')
+  await p.fill('#edit-form [name=note]', '正在编辑的笔记')
+  await p.evaluate(() => fixture.finishRename())
+  await p.waitForFunction(() => document.querySelector('#edit-form [name=category]')?.value === '笔记本')
+  assert.equal(await p.inputValue('#edit-form [name=note]'), '正在编辑的笔记')
+  assert.equal(await p.inputValue('#search'), '示例')
+  assert.equal(await p.textContent('#title'), '笔记本')
+  assert.equal(await p.locator('#categories option[value="知识学习"]').count(), 0)
+  await p.click('#edit-form .primary')
+  assert.deepEqual((await uiCalls(p, 'update'))[0].value, { note: '正在编辑的笔记' })
+})
+
+test('AI preview cannot silently recreate a category that no longer exists', async (t) => {
+  const p = await boot(t, { categories: ['知识学习', '未分类'] })
+  await p.click('article .hit')
+  await act(p, 'lib-suggest')
+  assert.match(await p.textContent('#modal'), /发送分类名称/)
+  await act(p, 'lib-request')
+  await p.click('#lib-apply-suggestion .primary')
+  await p.waitForSelector('#modal .warning')
+  assert.match(await p.textContent('#modal .warning'), /分类已改变/)
+  assert.deepEqual(await uiCalls(p, 'update'), [])
+  await p.uncheck('#lib-apply-suggestion [name=category]')
+  await p.click('#lib-apply-suggestion .primary')
+  await p.waitForSelector('#modal', { state: 'hidden' })
+  assert.equal(await p.evaluate(() => fixture.rows.get(1).category), '知识学习')
+  assert.deepEqual(await catNames(p), ['知识学习', '未分类'])
 })

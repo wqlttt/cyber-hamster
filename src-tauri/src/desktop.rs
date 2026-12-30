@@ -6,6 +6,7 @@ use crate::{
     store::{
         Library, Result,
         archive::{self, Archive, Backups, TrashItem},
+        category::Operation,
         group::{Bulk, Collection, LinkDraft, Preview},
     },
 };
@@ -49,6 +50,26 @@ pub fn start(app: AppHandle, dir: PathBuf) {
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
+}
+
+#[tauri::command]
+pub fn categories(window: WebviewWindow, db: State<Library>) -> Result<Vec<String>> {
+    main_only(&window)?;
+    Ok(db.category_catalog()?.names)
+}
+
+#[tauri::command]
+pub async fn change_category(
+    app: AppHandle,
+    window: WebviewWindow,
+    op: Operation,
+) -> Result<Vec<String>> {
+    main_only(&window)?;
+    let (names, cancelled) = blocking(app.clone(), move |db, _| db.change_category(op)).await?;
+    for id in cancelled {
+        notify(&app, id);
+    }
+    Ok(names)
 }
 
 #[tauri::command]

@@ -493,7 +493,18 @@ pub async fn organize(
                 return Err("配置或联网状态已改变，整理已取消".into());
             }
             let item = db.get(task.id)?;
-            messages::organize::suggest(&job.profile.provider, &key, &item.data).await
+            let catalog = db.category_catalog()?;
+            if task.cancelled() {
+                return Err("分类已改变，请重新整理".into());
+            }
+            messages::organize::suggest(
+                &job.profile.provider,
+                &key,
+                &item.data,
+                &catalog.names,
+                &catalog.preferred,
+            )
+            .await
         })
         .await
         .ok_or("整理已取消")?;
@@ -529,6 +540,7 @@ mod tests {
             automatic: false,
             auto_video: false,
             organize: false,
+            organize_needs_consent: None,
         }
     }
 

@@ -43,7 +43,7 @@ function list(settings: AISettings, online: boolean) {
      <div class="option auto-option"><div><strong>收藏后自动总结</strong><p>${autoText}</p></div>
        <button class="switch" type="button" data-action="ai-auto" aria-label="收藏后自动总结" role="switch" aria-checked="${settings.automatic}" ${active && ((online && !active.needs_key) || settings.automatic) ? '' : 'disabled'}><span></span></button>
      </div>
-     <div class="option auto-option"><div><strong>收藏后自动整理</strong><p>优化标题、分类和标签，保留手动编辑。仅发送标题、来源和简介，视频只发送文案。每条多一次模型请求，可能计费。</p></div>
+     <div class="option auto-option"><div><strong>收藏后自动整理</strong><p>${settings.organize_needs_consent ? '升级后已暂停，如需继续请重新开启。' : ''}发送分类名称（最多 128 项，自定义分类优先）和网页标题、来源与简介。视频改用文案。保留手动编辑，每条多一次请求，可能计费。</p></div>
        <button class="switch" type="button" data-action="ai-organize-auto" aria-label="收藏后自动整理" role="switch" aria-checked="${!!settings.organize}" ${active && ((online && !active.needs_key) || settings.organize) ? '' : 'disabled'}><span></span></button>
      </div>
      <div class="ai-feedback" role="status"></div>

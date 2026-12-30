@@ -78,7 +78,7 @@ impl Library {
             title,
             note: String::new(),
         };
-        let (url, created) = group::insert_draft(&tx, draft, None)?;
+        let (url, created) = group::insert_draft(&tx, &category::read(&tx)?, draft, None)?;
         let entry = snapshot(&tx, &url)?.ok_or(CONFLICT)?;
         let token = created.then(|| uuid::Uuid::new_v4().to_string());
         if let Some(token) = &token {

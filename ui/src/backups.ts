@@ -28,7 +28,7 @@ export class BackupPanel {
     const data = await invoke<Backups>('list_backups')
     if (version !== this.revision) return
     this.ctx.show(`<section class="work-form wide">${heading('备份与恢复', 'lib-tools')}
-      <p class="work-hint">JSON 备份包含收藏、收藏集、笔记、封面和 AI 总结。文件为明文，不含 API Key、服务设置和回收站，请妥善保管。</p>
+      <p class="work-hint">JSON 备份包含收藏、分类及顺序、收藏集、笔记、封面和 AI 总结。文件为明文，不含 API Key、服务设置和回收站，请妥善保管。</p>
       <div class="transfer-actions">
         <button class="primary" data-action="lib-export">${icon('Download', 16)}导出备份</button>
         <button class="secondary" data-action="lib-restore">${icon('Upload', 16)}导入备份</button>
@@ -64,9 +64,9 @@ export class BackupPanel {
     this.ctx.show(`<form id="lib-restore-form" class="work-form">
       ${heading('选择恢复方式', 'lib-backups')}
       <p class="work-hint">${stamp(doc.created)} 的备份中有 ${doc.links} 条收藏、${doc.collections} 个收藏集。</p>
-      <label class="choice"><input name="mode" type="radio" value="merge" checked><span><strong>合并到当前收藏库</strong><small>添加新链接，同网址保留本机版本。</small></span></label>
+      <label class="choice"><input name="mode" type="radio" value="merge" checked><span><strong>合并到当前收藏库</strong><small>追加新链接和新分类，保留本机分类规则和同网址收藏。</small></span></label>
       <label class="choice"><input name="mode" type="radio" value="replace"><span><strong>替换整个收藏库</strong><small>先备份当前收藏库，再用这份备份替换。最近 3 份还原前备份会保留在本机。</small></span></label>
-      <label hidden class="check-line danger"><input name="consent" type="checkbox">我确认替换当前的 ${this.ctx.items().length} 条收藏及所有收藏集</label>
+      <label hidden class="check-line danger"><input name="consent" type="checkbox">我确认替换当前的 ${this.ctx.items().length} 条收藏及所有分类和收藏集</label>
       ${actions('合并收藏', 'lib-backups')}
     </form>`)
     const form = this.ctx.modal.querySelector<HTMLFormElement>('#lib-restore-form')!

@@ -11,6 +11,7 @@ export interface Desktop {
   online: () => boolean
   filter: () => Filter
   navigate: (next?: Filter) => void
+  retargetCategory: (from: string, to: string) => void
   refresh: (ids: number[]) => Promise<void>
   reload: () => Promise<void>
   render: () => void

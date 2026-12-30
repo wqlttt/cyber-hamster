@@ -132,10 +132,12 @@ fn clean_draft(draft: &mut LinkDraft) -> Result<Metadata> {
 /// Share the offline insert and duplicate policy with the browser's single-page save.
 pub(super) fn insert_draft(
     tx: &Connection,
+    catalog: &category::Catalog,
     mut draft: LinkDraft,
     folder: Option<i64>,
 ) -> Result<(String, bool)> {
-    let data = clean_draft(&mut draft)?;
+    let mut data = clean_draft(&mut draft)?;
+    data.category = catalog.automatic(&data.category);
     let added = tx
         .execute(
             "INSERT INTO links(url,meta,status,note,edited,collection_id)
@@ -245,6 +247,10 @@ impl Library {
         if let Bulk::Collection { id } = operation {
             check_collection(&tx, id)?;
         }
+        if let Bulk::Category { name } = &operation {
+            // Validate and register a free-typed category once for the batch.
+            category::ensure(&tx, name.trim())?;
+        }
         let mut masks = Vec::new();
         for id in ids {
             let mut patch = Edits::default();
@@ -302,6 +308,7 @@ impl Library {
     pub fn preview_links(&self, drafts: Vec<LinkDraft>) -> Result<Vec<Preview>> {
         validate_size(drafts.len())?;
         let db = self.db()?;
+        let catalog = category::read(&db)?;
         let mut unique = HashSet::new();
         let mut present = db
             .prepare("SELECT EXISTS(SELECT 1 FROM links WHERE url=?)")
@@ -312,7 +319,7 @@ impl Library {
                 let mut category = String::new();
                 let issue = match clean_draft(&mut draft) {
                     Ok(data) => {
-                        category = data.category;
+                        category = catalog.automatic(&data.category);
                         if !unique.insert(data.url.clone()) {
                             Some("本次重复".into())
                         } else if present
@@ -348,9 +355,10 @@ impl Library {
         let online = read_pages && db.online()?;
         let tx = db.db.transaction().map_err(db_error)?;
         check_collection(&tx, folder)?;
+        let catalog = category::read(&tx)?;
         let mut created = Vec::new();
         for draft in drafts {
-            let (url, added) = insert_draft(&tx, draft, folder)?;
+            let (url, added) = insert_draft(&tx, &catalog, draft, folder)?;
             if added {
                 created.push((tx.last_insert_rowid(), url));
             }

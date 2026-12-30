@@ -45,6 +45,9 @@ pub struct Settings {
     pub auto_video: bool,
     #[serde(default)]
     pub organize: bool,
+    // Absent on older installs, where opting in covered only the bookmark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organize_needs_consent: Option<bool>,
     pub profiles: Vec<Profile>,
 }
 
@@ -67,6 +70,7 @@ impl Settings {
         if self.active != id {
             self.automatic = false;
             self.organize = false;
+            self.organize_needs_consent = None;
             self.active = id;
         }
     }
@@ -75,7 +79,12 @@ impl Settings {
         let json: String = db
             .query_row("SELECT data FROM settings WHERE id=1", [], |row| row.get(0))
             .map_err(|_| STORAGE_ERROR)?;
-        serde_json::from_str(&json).map_err(|_| STORAGE_ERROR.into())
+        let mut settings: Self = serde_json::from_str(&json).map_err(|_| STORAGE_ERROR)?;
+        if settings.organize && settings.organize_needs_consent != Some(false) {
+            settings.organize = false;
+            settings.organize_needs_consent = Some(true);
+        }
+        Ok(settings)
     }
 }
 
@@ -347,6 +356,7 @@ impl Profiles {
                 {
                     s.automatic = false;
                     s.organize = false;
+                    s.organize_needs_consent = None;
                 }
                 s.profiles[i].provider = provider;
                 s.profiles[i].use_keychain = use_keychain;
@@ -399,6 +409,7 @@ impl Profiles {
                 }
             }
             s.organize = value;
+            s.organize_needs_consent = Some(false);
             Ok(None)
         })
     }
@@ -473,6 +484,35 @@ mod tests {
             prompt: String::new(),
         };
         (profiles, vault, p)
+    }
+
+    #[test]
+    fn older_auto_organization_cannot_share_category_names_without_a_new_opt_in() {
+        let (db, _, profile) = fixture();
+        let mut saved = db.save(None, profile, Some("key".into()), true).unwrap();
+        saved.organize = true;
+        saved.automatic = true;
+        let legacy = serde_json::to_value(saved).unwrap();
+        assert!(legacy.get("organize_needs_consent").is_none());
+        db.state()
+            .unwrap()
+            .db
+            .execute(
+                "UPDATE settings SET data=? WHERE id=1",
+                [legacy.to_string()],
+            )
+            .unwrap();
+        let migrated = db.list().unwrap();
+        assert!(migrated.automatic);
+        assert!(!migrated.organize);
+        assert_eq!(migrated.organize_needs_consent, Some(true));
+        db.set_automatic(false).unwrap();
+        assert!(!db.list().unwrap().organize);
+        db.set_organize(true).unwrap();
+        assert!(db.list().unwrap().organize);
+        assert_eq!(db.list().unwrap().organize_needs_consent, Some(false));
+        db.set_organize(false).unwrap();
+        assert!(!db.list().unwrap().organize);
     }
 
     #[test]

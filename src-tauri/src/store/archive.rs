@@ -1,6 +1,7 @@
 //! Portable data only. Never read the separate profiles database, credentials,
 //! permissions or full web page bodies when producing a backup.
 use super::{
+    category::Catalog,
     group::{Collection, folders, validate_tree},
     *,
 };
@@ -41,7 +42,17 @@ pub struct Archive {
     version: u32,
     pub created: u64,
     collections: Vec<Collection>,
+    // Older v1 files predate the catalog. Reject explicit null or malformed
+    // catalogs instead of silently rebuilding them from nonempty categories.
+    #[serde(default, deserialize_with = "present_catalog")]
+    categories: Option<Catalog>,
     items: Vec<Record>,
+}
+
+fn present_catalog<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Catalog>, D::Error> {
+    Catalog::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize)]
@@ -173,7 +184,12 @@ impl Record {
         tx: &Connection,
         folder: Option<i64>,
         original_id: Option<i64>,
+        category: Option<&str>,
     ) -> Result<Option<i64>> {
+        let mut data = std::borrow::Cow::Borrowed(&self.data);
+        if let Some(name) = category.filter(|name| *name != self.data.category) {
+            data.to_mut().category = name.to_owned();
+        }
         let cover = self
             .cover
             .as_ref()
@@ -184,7 +200,7 @@ impl Record {
             "INSERT INTO links(id,url,meta,starred,saved,status,note,edited,cover,collection_id,health,checked_at)
              VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO NOTHING",
             params![
-                original_id, self.data.url, json(&self.data)?, self.starred,
+                original_id, self.data.url, json(data.as_ref())?, self.starred,
                 self.saved, self.status, self.note, self.edited, cover, folder,
                 self.health, self.checked_at
             ],
@@ -226,10 +242,23 @@ impl Archive {
             return Err(INVALID.into());
         }
         validate_tree(&doc.collections)?;
+        let names = if let Some(catalog) = &doc.categories {
+            catalog.validate().map_err(|_| INVALID)?;
+            Some(catalog.names.iter().collect::<HashSet<_>>())
+        } else {
+            None
+        };
         let ids: HashSet<_> = doc.collections.iter().map(|c| c.id).collect();
         let mut urls = HashSet::new();
         for item in &mut doc.items {
             item.validate()?;
+            if let Some(allowed) = &names {
+                if !allowed.contains(&item.data.category) {
+                    return Err(INVALID.into());
+                }
+            } else {
+                item.data.category = category::legacy_name(&item.data.category);
+            }
             item.data.url = hamster_extract::identify(&item.data.url)?.url;
             if !urls.insert(item.data.url.clone())
                 || item.collection_id.is_some_and(|id| !ids.contains(&id))
@@ -237,7 +266,58 @@ impl Archive {
                 return Err(INVALID.into());
             }
         }
+        // Old files stored bookmarks in ascending ID order, while the
+        // original sidebar discovered custom names newest first.
+        doc.categories.get_or_insert_with(|| {
+            Catalog::legacy(
+                doc.items
+                    .iter()
+                    .rev()
+                    .map(|item| item.data.category.clone()),
+            )
+        });
         Ok(doc)
+    }
+
+    // Local order, classifier mappings and existing preferences win a merge.
+    // Only append new names, including intentionally empty custom categories.
+    fn restore_categories(
+        &self,
+        tx: &Connection,
+        replace: bool,
+    ) -> Result<HashMap<String, String>> {
+        let incoming = self.categories.as_ref().ok_or(INVALID)?;
+        if replace {
+            category::write(tx, incoming)?;
+            return Ok(HashMap::new());
+        }
+        let mut current = category::read(tx)?;
+        let names: HashSet<_> = current.names.iter().collect();
+        let mut added = Vec::new();
+        let mut remap = HashMap::new();
+        for name in &incoming.names {
+            if names.contains(name) {
+                continue;
+            }
+            if current.rules.contains_key(name) {
+                remap.insert(name.clone(), current.existing(name));
+            } else {
+                added.push(name.clone());
+            }
+        }
+        if !added.is_empty() {
+            let new_names: HashSet<_> = added.iter().collect();
+            current.preferred.extend(
+                incoming
+                    .preferred
+                    .iter()
+                    .filter(|name| new_names.contains(*name))
+                    .cloned(),
+            );
+            current.names.extend(added);
+            category::write(tx, &current)?;
+        }
+        Ok(remap)
     }
 }
 
@@ -281,9 +361,10 @@ fn export(db: &Connection, path: &Path, html: bool) -> Result<()> {
         } else {
             write!(
                 file,
-                r#"{{"format":"{FORMAT}","version":1,"created":{},"collections":{},"items":["#,
+                r#"{{"format":"{FORMAT}","version":1,"created":{},"collections":{},"categories":{},"items":["#,
                 now(),
-                json(&folders(db)?)?
+                json(&folders(db)?)?,
+                json(&category::read(db)?)?
             )
             .map_err(|_| FILE_ERROR)?;
             let mut stmt = db
@@ -393,11 +474,12 @@ impl Library {
             .map_err(db_error)?,
         );
         if enabled
-            && db
+            && (db
                 .query_row("SELECT EXISTS(SELECT 1 FROM links)", [], |r| {
                     r.get::<_, bool>(0)
                 })
                 .map_err(db_error)?
+                || category::read(&db)? != Catalog::legacy([]))
             && !files(dir)?
                 .iter()
                 .any(|f| f.name.starts_with("daily-") && now().saturating_sub(f.time) < 86_400)
@@ -420,6 +502,7 @@ impl Library {
             snapshot(&db, dir, "before")?;
         }
         let tx = db.db.transaction().map_err(db_error)?;
+        let remap = doc.restore_categories(&tx, replace)?;
         if replace {
             tx.execute("DELETE FROM links", []).map_err(db_error)?;
             // Delete leaves first to respect RESTRICT without flattening equal names.
@@ -477,7 +560,8 @@ impl Library {
                 .collection_id
                 .map(|id| mapped.get(&id).copied().ok_or(INVALID))
                 .transpose()?;
-            added += usize::from(item.insert(&tx, folder, None)?.is_some());
+            let target = remap.get(&item.data.category).map(String::as_str);
+            added += usize::from(item.insert(&tx, folder, None, target)?.is_some());
         }
         tx.commit().map_err(db_error)?;
         if replace {
@@ -548,9 +632,10 @@ impl Library {
     pub fn undo(&self, ids: &[i64], purge: bool) -> Result<usize> {
         let mut db = self.db()?;
         let tx = db.db.transaction().map_err(db_error)?;
+        let catalog = (!purge).then(|| category::read(&tx)).transpose()?;
         let mut count = 0;
         for id in ids {
-            if !purge {
+            if let Some(catalog) = &catalog {
                 let raw = tx
                     .query_row("SELECT entry FROM trash WHERE id=?", [id], |r| {
                         r.get::<_, String>(0)
@@ -569,7 +654,13 @@ impl Library {
                     )
                     .optional()
                     .map_err(db_error)?;
-                if item.insert(&tx, folder, Some(*id))?.is_none() {
+                // Trash outlives a full restore. Don't resurrect a category
+                // absent from the restored library when undoing an old removal.
+                let target = catalog.existing(&item.data.category);
+                if item
+                    .insert(&tx, folder, Some(*id), Some(&target))?
+                    .is_none()
+                {
                     continue;
                 }
             }
@@ -579,5 +670,142 @@ impl Library {
         }
         tx.commit().map_err(db_error)?;
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn library() -> Library {
+        Library::open(Path::new(":memory:")).unwrap()
+    }
+
+    fn add(db: &Library, url: &str, name: &str) -> i64 {
+        let item = db
+            .add(hamster_extract::identify(url).unwrap(), false)
+            .unwrap()
+            .item;
+        db.edit(
+            item.id,
+            Edits {
+                category: Some(name.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        item.id
+    }
+
+    fn custom(db: &Library) -> Catalog {
+        let mut catalog = Catalog::legacy(["待整理".into()]);
+        catalog.names.retain(|name| name != "开发技术");
+        catalog.names.insert(0, "代码".into());
+        catalog.preferred.insert(0, "代码".into());
+        catalog.rules.insert("开发技术".into(), "代码".into());
+        category::write(&db.db().unwrap(), &catalog).unwrap();
+        catalog
+    }
+
+    #[test]
+    fn daily_and_replacement_preserve_empty_categories_order_rules_and_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = library();
+        db.daily(dir.path(), Some(true)).unwrap();
+        assert!(files(dir.path()).unwrap().is_empty());
+        let original = custom(&db);
+        db.daily(dir.path(), None).unwrap();
+        let path = dir.path().join(&files(dir.path()).unwrap()[0].name);
+        let doc = Archive::read(&path).unwrap();
+        assert_eq!(doc.categories.as_ref(), Some(&original));
+        let merged = library();
+        assert_eq!(merged.restore(&doc, false, dir.path()).unwrap(), 0);
+        assert_eq!(
+            merged.category_catalog().unwrap(),
+            Catalog::legacy(["代码".into(), "待整理".into()])
+        );
+        let target = library();
+        let id = add(&target, "https://example.com/one", "过期分类");
+        target.remove(id).unwrap();
+        target.restore(&doc, true, dir.path()).unwrap();
+        assert_eq!(category::read(&target.db().unwrap()).unwrap(), original);
+        assert_eq!(target.undo(&[id], false).unwrap(), 1);
+        assert_eq!(target.get(id).unwrap().data.category, "未分类");
+        assert_eq!(category::read(&target.db().unwrap()).unwrap(), original);
+    }
+
+    #[test]
+    fn old_archive_uses_local_mappings_on_merge_and_infers_names_on_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.json");
+        let db = library();
+        add(&db, "https://example.com/one", "开发技术");
+        add(&db, "https://example.com/two", "论文");
+        db.export_file(&path, false).unwrap();
+        let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("categories");
+        raw["items"][1]["data"]["category"] = json!(" 论\n文 ");
+        fs::write(&path, raw.to_string()).unwrap();
+        let doc = Archive::read(&path).unwrap();
+        let target = library();
+        let mut expected = custom(&target);
+        expected.names.push("论文".into());
+        expected.preferred.push("论文".into());
+        assert_eq!(target.restore(&doc, false, dir.path()).unwrap(), 2);
+        assert_eq!(target.restore(&doc, false, dir.path()).unwrap(), 0);
+        assert_eq!(category::read(&target.db().unwrap()).unwrap(), expected);
+        let rows = target.list().unwrap();
+        assert_eq!(rows[0].data.category, "论文");
+        assert_eq!(rows[1].data.category, "代码");
+        target.restore(&doc, true, dir.path()).unwrap();
+        assert_eq!(target.list().unwrap()[1].data.category, "开发技术");
+        assert_eq!(
+            category::read(&target.db().unwrap()).unwrap(),
+            Catalog::legacy(["论文".into()])
+        );
+    }
+
+    #[test]
+    fn invalid_catalog_and_missing_references_fail_during_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalid.json");
+        let db = library();
+        add(&db, "https://example.com/", "论文");
+        db.export_file(&path, false).unwrap();
+        let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (pointer, bad) in [
+            ("/categories", Value::Null),
+            ("/categories/names", json!([])),
+            ("/categories/names/0", json!("")),
+            ("/categories/names/0", json!("论文")),
+            ("/categories/preferred", json!(["不存在"])),
+            ("/categories/rules/开发技术", json!("不存在")),
+            ("/items/0/data/category", json!("不存在")),
+        ] {
+            let mut value = raw.clone();
+            *value.pointer_mut(pointer).unwrap() = bad;
+            fs::write(&path, value.to_string()).unwrap();
+            assert!(Archive::read(&path).is_err(), "accepted {pointer}");
+        }
+    }
+
+    #[test]
+    fn failed_item_insertion_rolls_back_catalog_for_both_restore_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("valid.json");
+        let db = library();
+        add(&db, "https://example.com/", "科研");
+        db.export_file(&path, false).unwrap();
+        let doc = Archive::read(&path).unwrap();
+        let target = library();
+        let original = custom(&target);
+        target.db().unwrap().execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON links BEGIN SELECT RAISE(ABORT,'test'); END;",
+        ).unwrap();
+        for replace in [false, true] {
+            assert!(target.restore(&doc, replace, dir.path()).is_err());
+            assert_eq!(category::read(&target.db().unwrap()).unwrap(), original);
+        }
     }
 }

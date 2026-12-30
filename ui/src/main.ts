@@ -75,7 +75,7 @@ let appUpdates: Updates
 let chromeSetup: ChromeSetup
 let articles: ArticleReader
 let setRows: ReturnType<typeof resultsView>
-let navItems: Bookmark[] | undefined, navFilter: Filter | undefined
+let navItems: Bookmark[] | undefined, navFilter: Filter | undefined, navCategories: string[] | undefined
 const covers = new Map<string, string>()
 const observer = new IntersectionObserver(
   (entries) => {
@@ -142,8 +142,9 @@ function render(changed?: Set<number>) {
     )
   }
   const visible = visibleItems(items, filter, search.value, order.value)
-  if (navItems !== items || navFilter !== filter) {
-    $('#nav').innerHTML = v.navigation(items, filter)
+  if (navItems !== items || navFilter !== filter || navCategories !== workspace.categories.names) {
+    navCategories = workspace.categories.names
+    $('#nav').innerHTML = v.navigation(items, filter, navCategories)
     navItems = items
     navFilter = filter
   }
@@ -217,6 +218,10 @@ async function drainChanges() {
       let updates: Bookmark[]
       try {
         updates = await invoke<Bookmark[]>('changes', { ids })
+        // A single edit or bulk move can also create a new category.
+        if (updates.some((i) => !workspace.categories.names.includes(i.category))) {
+          await workspace.categories.load()
+        }
         retried = false
       } catch (error) {
         // Keep missed IDs for the next notification, even after one bounded retry.
@@ -464,7 +469,7 @@ async function act(button: HTMLButtonElement) {
       if (item) openModal(v.detail(item, prefs, ai.current, workspace.folderName(item.collection_id)), id)
       break
     case 'edit':
-      if (item) openModal(v.edit(item, items))
+      if (item) openModal(v.edit(item, workspace.categories.names))
       break
     case 'choose-cover': {
       if (!item?.video) break
@@ -530,6 +535,11 @@ async function start() {
     profile: () => ai.current,
     online: () => prefs.online,
     navigate,
+    retargetCategory: (from, to) => {
+      // A rename follows the active results without closing any newer dialog
+      // or clearing search text typed while the write was in progress.
+      if (filter.type === 'category' && filter.name === from) filter = { type: 'category', name: to }
+    },
     refresh: refreshAll,
     reload,
     render,

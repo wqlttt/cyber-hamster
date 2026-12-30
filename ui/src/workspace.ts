@@ -1,10 +1,11 @@
 import { invoke } from '@tauri-apps/api/core'
 import { duplicateGroups, healthLabels } from './model'
 import type { Bookmark, Collection, Filter } from './model'
-import { icon, iconButton, esc, allCategories } from './view'
+import { icon, iconButton, esc, categoryOptions } from './view'
 import { actions, heading, tool, formNumber } from './desktop'
 import type { Desktop } from './desktop'
 import { collectionNav, folderForm, folderPicker, options, subtree, tree } from './collections'
+import { Categories } from './categories'
 import { BackupPanel } from './backups'
 import { Imports } from './imports'
 import { Jobs } from './jobs'
@@ -12,6 +13,7 @@ import './workspace.css'
 
 export class Workspace {
   folders: Collection[] = []
+  categories: Categories
   imports: Imports
   jobs: Jobs
   backups: BackupPanel
@@ -26,13 +28,15 @@ export class Workspace {
   private selection = document.querySelector<HTMLElement>('#selection')!
 
   constructor(private ctx: Desktop) {
+    this.categories = new Categories(ctx)
     this.imports = new Imports(ctx, () => this.folders)
     this.backups = new BackupPanel(ctx)
     this.jobs = new Jobs(ctx, () => this.endSelection())
     this.registerDrag()
   }
   async load() {
-    this.folders = await invoke<Collection[]>('collections')
+    const [folders] = await Promise.all([invoke<Collection[]>('collections'), this.categories.load()])
+    this.folders = folders
     this.nav = undefined
   }
   closedModal() {
@@ -164,9 +168,7 @@ export class Workspace {
     const title = category ? '调整分类' : tags ? '编辑标签' : move ? '移动到收藏集' : '移入回收站？'
     const fields = category
       ? `<label class="field">分类名称<input name="name" list="categories" maxlength="32" autofocus required placeholder="选择或输入新分类"></label>
-      <datalist id="categories">${allCategories(this.ctx.items())
-        .map((c) => `<option value="${esc(c)}"></option>`)
-        .join('')}</datalist>`
+      <datalist id="categories">${categoryOptions(this.categories.names)}</datalist>`
       : tags
         ? `<label class="field">操作<select name="mode"><option value="add">添加标签</option><option value="remove">移除指定标签</option><option value="replace">替换全部标签</option></select></label>
       <label class="field">标签<input name="tags" required autofocus placeholder="用逗号分隔多个标签"></label>`
@@ -241,6 +243,8 @@ export class Workspace {
     if (confirm) confirm.disabled = true
     try {
       switch (form.id) {
+        case 'lib-cat-form':
+          return await this.categories.submit(form, data)
         case 'lib-job-form':
           return this.jobs.start(data)
         case 'lib-import-form':
@@ -291,6 +295,7 @@ export class Workspace {
     if (button.disabled) return
     button.disabled = true
     try {
+      if (action.startsWith('lib-cat-')) return await this.categories.act(button)
       if (this.imports.act(action) || this.jobs.act(action)) return
       const ids = item ? [item.id] : [...this.selected]
       const folder = Number(button.closest<HTMLElement>('[data-folder]')?.dataset.folder)

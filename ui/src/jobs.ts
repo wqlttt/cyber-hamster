@@ -19,7 +19,7 @@ type Run = {
   local: boolean
 }
 const names = { summary: 'AI 总结', organize: 'AI 整理', check: '检查链接' }
-const suggestions = '只发送标题、来源和简介。视频只发送文案。不会发送笔记，调用可能计费。'
+const suggestions = '发送分类名称（最多 128 项，自定义分类优先）和网页标题、来源与简介。视频改用文案。不会发送笔记，调用可能计费。'
 type Suggestion = Pick<Bookmark, 'title' | 'category' | 'tags'>
 const selectable = (item: Bookmark, job: Job) =>
   job === 'check' ||
@@ -281,12 +281,18 @@ export class Jobs {
         const submit = form.querySelector<HTMLButtonElement>('[type=submit]')!
         if (submit.disabled) return
         submit.disabled = true
-        void invoke('update', { id, value })
-          .then(async () => {
-            if (form.isConnected) this.ctx.modal.close()
-            await this.ctx.refresh([id])
-            this.ctx.toast('已应用整理建议')
-          })
+        const apply = async () => {
+          if (fields.has('category')) {
+            const names = await invoke<string[]>('categories')
+            if (!names.includes(result.category)) throw '分类已改变，请重新生成建议'
+            if (!form.isConnected || !this.ctx.modal.open) return
+          }
+          await invoke('update', { id, value })
+          if (form.isConnected) this.ctx.modal.close()
+          await this.ctx.refresh([id])
+          this.ctx.toast('已应用整理建议')
+        }
+        void apply()
           .catch(this.ctx.fail)
           .finally(() => (submit.disabled = false))
       }
