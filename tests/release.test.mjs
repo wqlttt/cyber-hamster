@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test, { before } from 'node:test'
-import { assets, publish, releaseTag } from '../scripts/release.mjs'
+import { assets, pinTag, publish, releaseTag } from '../scripts/release.mjs'
 
 const windows = 'CyberHamster-Windows-x64-Setup.exe'
 const mac = 'CyberHamster-macOS-universal.app.tar.gz'
@@ -110,32 +110,50 @@ test('editing the version in the trusted comment cannot re-label a signed update
 })
 
 function fixture(t) {
-  const state = { latest: 'v0.6.1', drafts: [], publications: 0, data: new Map() }
+  const ref = 'refs/tags/' + release.tag
+  const state = {
+    latest: 'v0.6.1', drafts: [], publications: 0, data: new Map(),
+    tag: { ref, object: { type: 'commit', sha: release.sha } }, tagWrites: 0,
+  }
   const request = async (path, method = 'GET', body) => {
-    if (path === '/latest') return { tag_name: state.latest }
-    if (path === '?per_page=100') return state.drafts
-    if (method === 'POST' && !path) {
+    if (path === '/git/ref/tags/' + release.tag) {
+      assert.equal(method, 'GET')
+      return state.tag
+    }
+    if (path === '/git/refs') {
+      assert.equal(method, 'POST')
+      assert.deepEqual(body, { ref, sha: release.sha })
+      assert.equal(state.tag, null)
+      state.tagWrites++
+      state.tag = { ref, object: { type: 'commit', sha: body.sha } }
+      return state.tag
+    }
+    if (path === '/releases/latest') return { tag_name: state.latest }
+    if (path === '/releases?per_page=100') return state.drafts
+    if (method === 'POST' && path === '/releases') {
       assert.equal(body.draft, true)
-      assert.equal(body.target_commitish, 'commit')
-      const draft = { ...body, id: 12, assets: [] }
+      assert.equal('target_commitish' in body, false)
+      assert.equal(state.tag.object.sha, release.sha)
+      const draft = { ...body, target_commitish: 'main', id: 12, assets: [] }
       state.drafts.push(draft)
       return draft
     }
     const draft = state.drafts[0]
-    if (method === 'POST' && path.startsWith('/12/assets?name=')) {
+    if (method === 'POST' && path.startsWith('/releases/12/assets?name=')) {
       const name = path.split('=')[1]
       if (state.fail === name) throw new Error('upload failure')
       assert.ok(!state.data.has(name), 'never overwrite an existing asset')
       state.data.set(name, body)
+      if (state.moveTag === name) state.tag.object.sha = 'another-commit'
       draft.assets.push({ id: state.data.size, name, size: body.length, state: 'uploaded', digest: 'sha256:' + digest(body) })
       return
     }
-    if (method === 'GET' && path.startsWith('/assets/')) {
-      const asset = draft.assets.find((item) => path === '/assets/' + item.id)
+    if (method === 'GET' && path.startsWith('/releases/assets/')) {
+      const asset = draft.assets.find((item) => path === '/releases/assets/' + item.id)
       assert.equal(asset.name, 'latest.json')
       return state.data.get(asset.name)
     }
-    assert.equal(path, '/12')
+    assert.equal(path, '/releases/12')
     if (method === 'GET') return draft
     assert.equal(method, 'PATCH')
     assert.deepEqual(body, { draft: false, make_latest: 'true' })
@@ -144,9 +162,46 @@ function fixture(t) {
     state.latest = draft.tag_name
     return { html_url: 'https://example.com/release' }
   }
+  state.pin = () => pinTag({ ...release, request })
   state.run = (run = 0) => publish({ ...release, dir: packages(t, run), request })
   return state
 }
+
+test('pin once, then publish by tag without sending the old workflow SHA as target_commitish', async (t) => {
+  const state = fixture(t)
+  state.tag = null
+  await state.pin()
+  await state.pin()
+  assert.equal(state.tagWrites, 1)
+  assert.equal(state.drafts.length, 0)
+  assert.equal(state.latest, 'v0.6.1')
+  await state.run()
+  assert.equal(state.publications, 1)
+  assert.equal(state.tag.object.sha, release.sha)
+  assert.equal(state.latest, release.tag)
+})
+
+test('missing or conflicting remote tags never fall back to main or get overwritten', async (t) => {
+  const state = fixture(t)
+  state.tag.object.sha = 'other-commit'
+  await assert.rejects(state.pin(), /标签与构建提交不一致/)
+  await assert.rejects(state.run(), /标签与构建提交不一致/)
+  state.tag = null
+  await assert.rejects(state.run(), /缺少发布标签/)
+  state.latest = 'v0.7.0'
+  await state.pin()
+  assert.equal(state.tagWrites, 0)
+  assert.equal(state.drafts.length, 0)
+})
+
+test('tag movement during uploads blocks publication and resuming the draft', async (t) => {
+  const state = fixture(t)
+  state.moveTag = 'SHA256SUMS.txt'
+  await assert.rejects(state.run(), /标签与构建提交不一致/)
+  await assert.rejects(state.run(), /标签与构建提交不一致/)
+  assert.equal(state.drafts.length, 1)
+  assert.equal(state.publications, 0)
+})
 
 test('an interrupted upload preserves the old version and resumes the same draft on retry', async (t) => {
   const state = fixture(t)
@@ -195,6 +250,9 @@ test('a different manifest, bad package hash, or conflicting release never cause
   draft.draft = false
   await assert.rejects(state.run(), /发布版本冲突/)
   draft.draft = true
+  draft.target_commitish = 'other-commit'
+  await assert.rejects(state.run(), /发布版本冲突/)
+  draft.target_commitish = release.sha
   draft.body = 'manual draft'
   await assert.rejects(state.run(), /发布版本冲突/)
   assert.equal(state.publications, 0)

@@ -91,9 +91,9 @@ export function assets(dir, { tag, repo, intro = '', pubkey }, previous) {
 
 async function github(path, method = 'GET', data) {
   const file = Buffer.isBuffer(data)
-  const download = path.startsWith('/assets/')
+  const download = path.startsWith('/releases/assets/')
   const host = file ? 'uploads.github.com' : 'api.github.com'
-  const url = `https://${host}/repos/${process.env.GITHUB_REPOSITORY}/releases${path}`
+  const url = `https://${host}/repos/${process.env.GITHUB_REPOSITORY}${path}`
   const response = await fetch(url, {
     method,
     headers: {
@@ -103,27 +103,50 @@ async function github(path, method = 'GET', data) {
     },
     body: file ? data : JSON.stringify(data),
   })
+  if (response.status === 404 && method === 'GET' && path.startsWith('/git/ref/tags/')) return null
   if (!response.ok) throw new Error(`${method} ${path} HTTP ${response.status} ${await response.text()}`)
   return download ? Buffer.from(await response.arrayBuffer()) : response.json()
 }
 
-// Only the release job has a write token. Recheck the published version inside
-// its concurrency group: an older, slower build must never replace a newer one.
-export async function publish({ tag, sha, dir, repo, intro, pubkey, notes, request = github }) {
-  const latest = await request('/latest')
+async function newerThanLatest(tag, request) {
+  const latest = await request('/releases/latest')
   if (!latest.tag_name.startsWith('v')) throw new Error('无法确认最新正式版本')
   if (compareVersions(tag.slice(1), latest.tag_name.slice(1)) <= 0) {
     console.log('已发布相同或更高版本，跳过 ' + tag)
-    return
+    return false
   }
+  return true
+}
+
+function checkTag(item, tag, sha) {
+  if (!item) throw new Error('远端缺少发布标签 ' + tag)
+  if (item.ref !== 'refs/tags/' + tag || item.object?.type !== 'commit' || item.object.sha !== sha) {
+    throw new Error('远端标签与构建提交不一致 ' + tag)
+  }
+}
+
+// Pin the push before the long desktop builds. Never move an existing tag.
+export async function pinTag({ tag, sha, request = github }) {
+  if (!(await newerThanLatest(tag, request))) return
+  const existing = await request('/git/ref/tags/' + tag)
+  const ref = existing ?? await request('/git/refs', 'POST', { ref: 'refs/tags/' + tag, sha })
+  checkTag(ref, tag, sha)
+  console.log(`已确认 ${tag} 指向 ${sha}`)
+}
+
+// Recheck inside the release concurrency group so a slower build cannot
+// replace a newer one. Only a verified remote tag binds the assets to the SHA.
+export async function publish({ tag, sha, dir, repo, intro, pubkey, notes, request = github }) {
+  if (!(await newerThanLatest(tag, request))) return
 
   const marker = `<!-- desktop-release ${sha} -->`
   function checkDraft(item) {
-    if (!item.draft || item.prerelease || item.tag_name !== tag || item.target_commitish !== sha || !item.body?.includes(marker)) {
+    if (!item.draft || item.prerelease || item.tag_name !== tag ||
+        ![sha, 'main'].includes(item.target_commitish) || !item.body?.includes(marker)) {
       throw new Error('发布版本冲突 ' + tag)
     }
   }
-  const releases = await request('?per_page=100')
+  const releases = await request('/releases?per_page=100')
   let draft = releases.find((item) => item.tag_name === tag)
   if (draft) checkDraft(draft)
 
@@ -131,7 +154,7 @@ export async function publish({ tag, sha, dir, repo, intro, pubkey, notes, reque
   // both signatures verify over this build and all other fields match exactly.
   const old = draft?.assets.find((a) => a.name === 'latest.json')
   if (old && (old.state !== 'uploaded' || old.size > 65536)) throw new Error('草稿更新清单异常')
-  const previous = old && (await request('/assets/' + old.id))
+  const previous = old && (await request('/releases/assets/' + old.id))
   const files = assets(dir, { tag, repo, intro, pubkey }, previous)
   function checkAssets(item) {
     checkDraft(item)
@@ -142,10 +165,12 @@ export async function publish({ tag, sha, dir, repo, intro, pubkey, notes, reque
       }
     }
   }
+  checkTag(await request('/git/ref/tags/' + tag), tag, sha)
   if (!draft) {
-    draft = await request('', 'POST', {
+    // GitHub checks workflow permissions for an explicit target_commitish
+    // even with an existing tag. main may have changed during the build.
+    draft = await request('/releases', 'POST', {
       tag_name: tag,
-      target_commitish: sha,
       name: '赛博仓鼠 CyberHamster ' + tag,
       body: notes + '\n\n' + marker,
       generate_release_notes: true,
@@ -155,36 +180,38 @@ export async function publish({ tag, sha, dir, repo, intro, pubkey, notes, reque
   checkAssets(draft)
   for (const [name, { data }] of files) {
     if (!draft.assets.some((a) => a.name === name)) {
-      await request(`/${draft.id}/assets?name=${encodeURIComponent(name)}`, 'POST', data)
+      await request(`/releases/${draft.id}/assets?name=${encodeURIComponent(name)}`, 'POST', data)
     }
   }
 
-  const uploaded = await request('/' + draft.id)
+  const uploaded = await request('/releases/' + draft.id)
   checkAssets(uploaded)
   if (uploaded.assets.length !== files.size || new Set(uploaded.assets.map((a) => a.name)).size !== files.size) {
     throw new Error('草稿文件数异常')
   }
-  const result = await request('/' + draft.id, 'PATCH', { draft: false, make_latest: 'true' })
+  checkTag(await request('/git/ref/tags/' + tag), tag, sha)
+  const result = await request('/releases/' + draft.id, 'PATCH', { draft: false, make_latest: 'true' })
   console.log('已发布 ' + result.html_url)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+async function main(command) {
   const { BEFORE_SHA: before, GITHUB_SHA: sha, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: run } = process.env
   if (!/^[a-f0-9]{40}$/.test(before)) throw new Error('缺少推送前的提交 ID')
   const previous = JSON.parse(execFileSync('git', ['show', before + ':package.json'], { encoding: 'utf8' }))
   const tag = releaseTag(previous.version, readVersion())
-  if (process.argv[2] === 'plan') {
-    console.log('tag=' + tag)
-  } else if (process.argv[2] === 'publish' && tag) {
-    if (!process.env.GH_TOKEN || !repo || !/^[a-f0-9]{40}$/.test(sha)) throw new Error('缺少发布环境')
-    const target = execFileSync('git', ['tag', '--list', tag, '--format=%(objectname)'], { encoding: 'utf8' }).trim()
-    if (target && target !== sha) throw new Error('标签已指向其他提交 ' + tag)
-    const file = `.github/releases/${tag}.md`
-    const intro = existsSync(file) ? readFileSync(file, 'utf8').trim() + '\n\n' : ''
-    const notes = intro + `[官网与下载](https://wqlttt.github.io/cyber-hamster/) · [双平台构建与测试](https://github.com/${repo}/actions/runs/${run})`
-    const { pubkey } = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8')).plugins.updater
-    await publish({ tag, sha, dir: 'release', repo, intro, pubkey, notes })
-  } else {
-    throw new Error('没有可发布的新版本或命令无效')
-  }
+  if (command === 'plan') return console.log('tag=' + tag)
+  if (!tag || !['pin', 'publish'].includes(command)) throw new Error('没有可发布的新版本或命令无效')
+  if (!process.env.GH_TOKEN || !repo || !/^[a-f0-9]{40}$/.test(sha)) throw new Error('缺少发布环境')
+  if (execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== sha) throw new Error('检出提交与推送提交不符')
+  if (command === 'pin') return pinTag({ tag, sha })
+
+  const file = `.github/releases/${tag}.md`
+  const intro = existsSync(file) ? readFileSync(file, 'utf8').trim() + '\n\n' : ''
+  const notes = intro + `[官网与下载](https://wqlttt.github.io/cyber-hamster/) · [双平台构建与测试](https://github.com/${repo}/actions/runs/${run})`
+  const { pubkey } = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8')).plugins.updater
+  await publish({ tag, sha, dir: 'release', repo, intro, pubkey, notes })
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  await main(process.argv[2])
 }
